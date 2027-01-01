@@ -1,0 +1,85 @@
+name: Build RootBox APK
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Ensure Android platform 35 and build-tools 35.0.0
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Run JVM unit tests
+        run: gradle testDebugUnitTest --stacktrace
+
+      - name: Build installable APK
+        run: gradle assembleDebug --stacktrace
+
+      - name: Verify APK signature and package info
+        id: apk
+        run: |
+          VERSION=$(grep 'versionName =' app/build.gradle.kts | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+          OUT_APK="RootBox-v${VERSION}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$OUT_APK"
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          "$BUILD_TOOLS/apksigner" verify --verbose "$OUT_APK"
+          "$BUILD_TOOLS/aapt2" dump badging "$OUT_APK" | head -n 20
+          echo "apk_name=$OUT_APK" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          sha256sum "$OUT_APK"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RootBox-APK
+          path: ${{ steps.apk.outputs.apk_name }}
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: RootBox ${{ github.ref_name }}
+          files: ${{ steps.apk.outputs.apk_name }}
+          generate_release_notes: true
+          body: |
+            ### RootBox ${{ github.ref_name }} — Universal Rooted Android Toolbox
+
+            Install `${{ steps.apk.outputs.apk_name }}` on a rooted Android 8.0–16 device. Works with **any root method**: Magisk (including Alpha / Kitsune Mask), KernelSU, KernelSU Next / SukiSU / RKSU, APatch, SuperSU, LineageOS `su`, userdebug builds, or any custom `su` binary path.
+
+            - **Offline-first & private**: Zero internet permission and zero broad storage permission (uses Android's document picker for scripts, hosts files, module ZIPs, logs, and backups).
+            - **Dashboard & Quick Controls**: Root/capability diagnostics, custom `su` path & mount-namespace selector, SELinux toggle, ADB over TCP/IP, DPI/resolution & animation presets, cache trim, and confirmed power menu.
+            - **System Monitor & Logcat**: Live CPU usage, per-core clocks & governor control, thermal zones, battery health, RAM/ZRAM/storage usage, plus filterable `logcat` & `dmesg` viewer with export.
+            - **Script Runner & Tweaks**: Preloaded safe utility scripts, custom `.sh` editor, import/export, quick command bar, run history, `getprop` inspector, and `resetprop` editor (when supported).
+            - **App Freezer / Debloater**: Filter user/system/frozen/uninstalled packages, critical-package safety badges, freeze/unfreeze, force stop, clear cache, reversible uninstall-for-user-0 + restore, action undo log, and JSON backup/restore.
+            - **Universal Module & Hosts Manager**: Manage `/data/adb/modules` (enable, disable, queue remove, install ZIP via native manager CLI) and manage systemless hosts cleanly (`rootbox_hosts` or existing hosts module).
