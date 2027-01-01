@@ -59,7 +59,7 @@ class MonitorRepository {
 
         val availableGovernors = mutableListOf<String>()
         val cores = MonitorParsers.parseCores(sections["CORES"].orEmpty(), availableGovernors)
-        val thermals = MonitorParsers.parseThermalZones(sections["THERMAL"].orEmpty()).take(14)
+        val thermals = MonitorParsers.parseThermalZones(sections["THERMAL"].orEmpty())
         val mem = MonitorParsers.parseMeminfo(sections["MEM"].orEmpty())
         val storage = MonitorParsers.parseDfStorage(sections["DF"].orEmpty())
         val battery = MonitorParsers.parseBatteryDump(sections["BATTERY"].orEmpty())

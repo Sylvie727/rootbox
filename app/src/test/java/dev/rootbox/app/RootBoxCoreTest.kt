@@ -277,6 +277,45 @@ class RootBoxCoreTest {
     }
 
     @Test
+    fun thermalRotatorDeduplicatesAppendsBatteryAndSticksByName() {
+        // Duplicate thermal zone names keep the hottest reading (case-insensitive)
+        val deduped = MonitorParsers.parseThermalZones(
+            listOf(
+                "soc|45000",
+                "SOC|61000",
+                "BIG|55000",
+                "usb_pwr_therm|36000"
+            ).joinToString("\n")
+        )
+        assertEquals(listOf("SOC", "BIG", "usb_pwr_therm"), deduped.map { it.name })
+        assertEquals(61.0f, deduped[0].tempCelsius, 0.1f)
+
+        // Appends dumpsys battery reading only when no sysfs battery zone is present
+        val withBattery = MonitorParsers.buildRotatableThermalZones(deduped, batteryTempCelsius = 31.5f)
+        assertEquals(listOf("SOC", "BIG", "usb_pwr_therm", "battery"), withBattery.map { it.name })
+        assertEquals(31.5f, withBattery.last().tempCelsius, 0.1f)
+
+        val noDupBattery = MonitorParsers.buildRotatableThermalZones(
+            deduped + dev.rootbox.app.features.monitor.ThermalZone("battery", 32.0f),
+            batteryTempCelsius = 31.5f
+        )
+        assertEquals(4, noDupBattery.size)
+        assertEquals(32.0f, noDupBattery.last().tempCelsius, 0.1f)
+
+        // Sticky lookup by name, fallback to hottest (index 0) when missing/null
+        assertEquals(0, MonitorParsers.resolveThermalZoneIndex(withBattery, null))
+        assertEquals(2, MonitorParsers.resolveThermalZoneIndex(withBattery, "USB_PWR_THERM"))
+        assertEquals(0, MonitorParsers.resolveThermalZoneIndex(withBattery, "removed_sensor"))
+        assertEquals(-1, MonitorParsers.resolveThermalZoneIndex(emptyList(), "SOC"))
+
+        // Wrap-around forward/backward stepping
+        assertEquals("BIG", MonitorParsers.stepThermalZone(withBattery, "SOC", 1)?.name)
+        assertEquals("battery", MonitorParsers.stepThermalZone(withBattery, "SOC", -1)?.name)
+        assertEquals("SOC", MonitorParsers.stepThermalZone(withBattery, "battery", 1)?.name)
+        assertNull(MonitorParsers.stepThermalZone(emptyList(), null, 1))
+    }
+
+    @Test
     fun appParsersClassifyRisksAndParsePmOutput() {
         val pm = AppParsers.parsePmListWithPaths(
             "package:/system/app/Settings/Settings.apk=com.android.settings\npackage:/data/app/demo.apk=com.example.demo\n"

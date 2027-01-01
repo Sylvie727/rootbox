@@ -1,12 +1,15 @@
 package dev.rootbox.app.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +21,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeviceThermostat
 import androidx.compose.material.icons.rounded.Extension
@@ -50,8 +55,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.rootbox.app.features.monitor.MonitorParsers
 import dev.rootbox.app.ui.MainViewModel
 import dev.rootbox.app.ui.CustomSubTab
 import dev.rootbox.app.ui.RootBoxTab
@@ -279,8 +287,15 @@ fun DashboardScreen(
 
             item {
                 val dataStorage = snap.storage.firstOrNull { it.mountPoint == "/data" } ?: snap.storage.firstOrNull()
+                val rotatableZones = remember(snap.thermalZones, snap.battery.tempCelsius) {
+                    MonitorParsers.buildRotatableThermalZones(snap.thermalZones, snap.battery.tempCelsius)
+                }
+                val activeZoneIdx = MonitorParsers.resolveThermalZoneIndex(rotatableZones, state.selectedThermalZone)
+                val activeZone = rotatableZones.getOrNull(activeZoneIdx)
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     MetricMiniCard(
@@ -288,14 +303,26 @@ fun DashboardScreen(
                         value = "${String.format(Locale.US, "%.0f%%", snap.cpuUsagePercent)}",
                         detail = "${snap.cores.count { it.online }}/${snap.cores.size.coerceAtLeast(1)} cores",
                         icon = Icons.Rounded.Speed,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
                     )
-                    MetricMiniCard(
-                        label = "Temp",
-                        value = snap.hottestTempC?.let { String.format(Locale.US, "%.1f°C", it) } ?: "—",
-                        detail = snap.thermalZones.firstOrNull()?.name ?: "battery",
-                        icon = Icons.Rounded.DeviceThermostat,
-                        modifier = Modifier.weight(1f)
+                    TempRotatorCard(
+                        value = activeZone?.let { String.format(Locale.US, "%.1f°C", it.tempCelsius) } ?: "—",
+                        sensorName = activeZone?.name ?: "No sensor",
+                        positionLabel = if (rotatableZones.size > 1) "${activeZoneIdx + 1}/${rotatableZones.size}" else null,
+                        canRotate = rotatableZones.size > 1,
+                        onPrevious = {
+                            MonitorParsers.stepThermalZone(rotatableZones, state.selectedThermalZone, -1)
+                                ?.let { viewModel.selectThermalZone(it.name) }
+                        },
+                        onNext = {
+                            MonitorParsers.stepThermalZone(rotatableZones, state.selectedThermalZone, 1)
+                                ?.let { viewModel.selectThermalZone(it.name) }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
                     )
                 }
                 Spacer(modifier = Modifier.height(10.dp))
@@ -467,6 +494,106 @@ fun DashboardScreen(
             },
             onDismiss = { showSelinuxWarning = false }
         )
+    }
+}
+
+@Composable
+@Composable
+private fun TempRotatorCard(
+    value: String,
+    sensorName: String,
+    positionLabel: String?,
+    canRotate: Boolean,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .then(if (canRotate) Modifier.clickable(onClick = onNext) else Modifier),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+        ),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeviceThermostat,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Temp",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (canRotate && positionLabel != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronLeft,
+                                contentDescription = "Previous thermal sensor",
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(onClick = onPrevious)
+                                    .padding(1.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = positionLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = "Next thermal sensor",
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(onClick = onNext)
+                                    .padding(1.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = sensorName,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

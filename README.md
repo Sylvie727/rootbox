@@ -46,7 +46,7 @@ Organized into five focused tabs in a lightweight, R8-minified APK (~1.6 MB):
 
 ### Home
 - Live root & environment diagnostics (`uid=0`, SELinux, module daemon, `resetprop`, BusyBox, mount master) and custom/OEM ROM detection (including GrapheneOS `hardened_malloc` status).
-- CPU, temperature, RAM, storage, and battery vitals plus quick jump shortcuts to Files, Fonts, Boot Anim, Apps, and Modules.
+- CPU, interactive thermal sensor rotator (**Temp** card cycles through all valid sensors via tap or `‹ 1/N ›`), RAM, storage, and battery vitals plus quick jump shortcuts to Files, Fonts, Boot Anim, Apps, and Modules.
 - Quick toggles for SELinux, ADB over Wi-Fi (port 5555), animation speed presets, cache trim / `fstrim`, and a confirmed Power Menu (Soft Reboot, Reboot, Recovery, Bootloader, Fastbootd, Power Off).
 
 ### Monitor
@@ -77,7 +77,7 @@ Organized into five focused tabs in a lightweight, R8-minified APK (~1.6 MB):
 ## Install & Updates
 
 - **Latest Release:** [RootBox Releases](https://github.com/Sylvie727/rootbox/releases/latest)
-- **Direct APK (v2.1.4):** [RootBox-v2.1.4.apk](https://github.com/Sylvie727/rootbox/releases/download/v2.1.4/RootBox-v2.1.4.apk) *(Android 8.0+, API 26 min / 35 target, tested on Android 17)*
+- **Direct APK (v2.1.5):** [RootBox-v2.1.5.apk](https://github.com/Sylvie727/rootbox/releases/download/v2.1.5/RootBox-v2.1.5.apk) *(Android 8.0+, API 26 min / 35 target, tested on Android 17)*
 - **Track updates with Obtainium:** [Add RootBox to Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22dev.rootbox.app%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2FSylvie727%2Frootbox%22%2C%22author%22%3A%22Sylvie727%22%2C%22name%22%3A%22RootBox%22%7D)
 - **Universal Installer (Updates tab):** Paste `https://github.com/Sylvie727/rootbox` (or `https://github.com/Sylvie727/rootbox/releases`) into Universal Installer's **Updates** tab to check for and install future releases.
 

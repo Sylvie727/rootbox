@@ -108,6 +108,7 @@ data class RootBoxUiState(
 
     // Monitor
     val snapshot: SystemSnapshot = SystemSnapshot(),
+    val selectedThermalZone: String? = null,
     val monitorRefreshIntervalSec: Int = 2,
     val logSource: LogSource = LogSource.MAIN,
     val logMinLevel: LogLevel = LogLevel.VERBOSE,
@@ -369,6 +370,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setMonitorInterval(seconds: Int) {
         _state.update { it.copy(monitorRefreshIntervalSec = seconds) }
+    }
+
+    fun selectThermalZone(name: String?) {
+        _state.update { it.copy(selectedThermalZone = name) }
     }
 
     fun setCpuGovernor(governor: String) {

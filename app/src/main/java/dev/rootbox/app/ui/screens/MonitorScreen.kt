@@ -282,7 +282,12 @@ fun MonitorScreen(
 
                 // Thermal zones
                 if (snap.thermalZones.isNotEmpty()) {
-                    item { SectionHeader("Thermal Zones", "Sorted hottest first") }
+                    item {
+                        SectionHeader(
+                            "Thermal Zones",
+                            "Sorted hottest first • ${snap.thermalZones.size} sensor${if (snap.thermalZones.size == 1) "" else "s"}"
+                        )
+                    }
                     item {
                         Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

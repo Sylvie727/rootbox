@@ -64,7 +64,54 @@ object MonitorParsers {
                 zones.add(ThermalZone(name = name, tempCelsius = celsius))
             }
         }
-        return zones.sortedByDescending { it.tempCelsius }
+        return zones
+            .sortedWith(compareByDescending<ThermalZone> { it.tempCelsius }.thenBy { it.name.lowercase() })
+            .distinctBy { it.name.lowercase() }
+    }
+
+    /**
+     * Returns all valid temperature sensors for Home Temp card rotation, sorted hottest first with
+     * unique names. Appends the `dumpsys battery` reading when no sysfs `battery` thermal zone exists.
+     */
+    fun buildRotatableThermalZones(
+        thermalZones: List<ThermalZone>,
+        batteryTempCelsius: Float
+    ): List<ThermalZone> {
+        val sorted = thermalZones
+            .sortedWith(compareByDescending<ThermalZone> { it.tempCelsius }.thenBy { it.name.lowercase() })
+            .distinctBy { it.name.lowercase() }
+        val hasBatteryZone = sorted.any {
+            val lower = it.name.trim().lowercase()
+            lower == "battery" || lower == "batt" || lower == "battery_therm" || lower == "batt_therm"
+        }
+        return if (!hasBatteryZone && batteryTempCelsius in 5f..135f) {
+            (sorted + ThermalZone(name = "battery", tempCelsius = batteryTempCelsius))
+                .sortedWith(compareByDescending<ThermalZone> { it.tempCelsius }.thenBy { it.name.lowercase() })
+        } else {
+            sorted
+        }
+    }
+
+    /**
+     * Resolves the active index in [zones] by [selectedName] (case-insensitive), falling back
+     * to index 0 (hottest sensor) when unset or when that sensor is no longer present.
+     */
+    fun resolveThermalZoneIndex(zones: List<ThermalZone>, selectedName: String?): Int {
+        if (zones.isEmpty()) return -1
+        if (selectedName.isNullOrBlank()) return 0
+        val idx = zones.indexOfFirst { it.name.equals(selectedName, ignoreCase = true) }
+        return if (idx >= 0) idx else 0
+    }
+
+    /**
+     * Steps forward or backward through [zones] with wrap-around, returning the newly selected zone.
+     */
+    fun stepThermalZone(zones: List<ThermalZone>, selectedName: String?, delta: Int): ThermalZone? {
+        if (zones.isEmpty()) return null
+        val currentIdx = resolveThermalZoneIndex(zones, selectedName)
+        val size = zones.size
+        val nextIdx = ((currentIdx + delta) % size + size) % size
+        return zones[nextIdx]
     }
 
     private val NON_TEMP_THERMAL_ZONE_REGEX = Regex(
