@@ -8,7 +8,10 @@ import dev.rootbox.app.core.ShellEscape
 import dev.rootbox.app.features.apps.AppParsers
 import dev.rootbox.app.features.apps.AppRiskLevel
 import dev.rootbox.app.features.customization.bootanim.BootAnimParseResult
+import dev.rootbox.app.features.customization.bootanim.BootAnimMediaConverter
 import dev.rootbox.app.features.customization.bootanim.BootAnimParser
+import dev.rootbox.app.features.customization.bootanim.BootAnimSourceKind
+import dev.rootbox.app.features.customization.bootanim.GifFrameDecoder
 import dev.rootbox.app.features.customization.fonts.FontApplyConfig
 import dev.rootbox.app.features.customization.fonts.FontFormat
 import dev.rootbox.app.features.customization.fonts.FontMetadata
@@ -38,6 +41,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.io.ByteArrayOutputStream
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -444,5 +448,142 @@ class RootBoxCoreTest {
         } finally {
             tmpZip.delete()
         }
+    }
+
+    @Test
+    fun bootAnimMediaConverterDetectsFormatsAndComputesCanvas() {
+        // Magic-byte detection overrides extension
+        assertEquals(
+            BootAnimSourceKind.GIF,
+            BootAnimMediaConverter.detectSourceKind("anim.bin", null, "GIF89a\u0002\u0000\u0002\u0000".toByteArray(Charsets.ISO_8859_1))
+        )
+        assertEquals(
+            BootAnimSourceKind.ZIP,
+            BootAnimMediaConverter.detectSourceKind("anim.bin", null, byteArrayOf(0x50, 0x4B, 0x03, 0x04))
+        )
+        assertEquals(
+            BootAnimSourceKind.VIDEO,
+            BootAnimMediaConverter.detectSourceKind(
+                "clip.bin",
+                null,
+                byteArrayOf(0x00, 0x00, 0x00, 0x18, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(), 'm'.code.toByte(), 'p'.code.toByte(), '4'.code.toByte(), '2'.code.toByte())
+            )
+        )
+        assertEquals(
+            BootAnimSourceKind.VIDEO,
+            BootAnimMediaConverter.detectSourceKind("clip.bin", null, byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte()))
+        )
+        // Extension fallbacks
+        assertEquals(BootAnimSourceKind.GIF, BootAnimMediaConverter.detectSourceKind("cool.GIF"))
+        assertEquals(BootAnimSourceKind.VIDEO, BootAnimMediaConverter.detectSourceKind("intro.mp4"))
+        assertEquals(BootAnimSourceKind.VIDEO, BootAnimMediaConverter.detectSourceKind("intro.webm"))
+        assertEquals(BootAnimSourceKind.UNSUPPORTED, BootAnimMediaConverter.detectSourceKind("notes.txt"))
+
+        // Even canvas sizing and hard cap
+        assertEquals(720 to 404, BootAnimMediaConverter.computeCanvasSize(1920, 1080, 720))
+        assertEquals(1080 to 608, BootAnimMediaConverter.computeCanvasSize(3840, 2160, 0))
+        assertEquals(480 to 480, BootAnimMediaConverter.computeCanvasSize(480, 480, 1080))
+
+        // desc.txt & entry naming
+        val descLoop = BootAnimMediaConverter.buildDescTxt(720, 1280, 24, loopForever = true)
+        assertEquals("720 1280 24\n#000000\np 0 0 part0\n", descLoop)
+        val descOnce = BootAnimMediaConverter.buildDescTxt(720, 1280, 30, loopForever = false)
+        assertEquals("720 1280 30\n#000000\np 1 0 part0\n", descOnce)
+        assertEquals("part0/0007.jpg", BootAnimMediaConverter.formatFrameEntryName(7, useJpeg = true))
+        assertEquals("part0/0042.png", BootAnimMediaConverter.formatFrameEntryName(42, useJpeg = false))
+
+        // Variable-delay timeline resampling (100ms, 300ms -> 400ms at 10fps = 4 frames: 0, 1, 1, 1)
+        val timeline = BootAnimMediaConverter.buildUniformTimeline(listOf(100, 300), targetFps = 10, maxOutputFrames = 50)
+        assertEquals(listOf(0, 1, 1, 1), timeline)
+    }
+
+    @Test
+    fun gifFrameDecoderDecodesAnimatedLzwWithTransparency() {
+        val gifBytes = buildSyntheticTwoFrameGif()
+        assertTrue(GifFrameDecoder.isGifHeader(gifBytes))
+        val hdr = GifFrameDecoder.inspectHeader(gifBytes)
+        assertNotNull(hdr)
+        assertEquals(2, hdr!!.width)
+        assertEquals(2, hdr.height)
+        assertEquals("GIF89a", hdr.version)
+
+        val delays = mutableListOf<Int>()
+        val snapshots = mutableListOf<IntArray>()
+        val res = GifFrameDecoder.decodeFrames(gifBytes) { frame ->
+            delays.add(frame.delayMs)
+            snapshots.add(frame.argbPixels.copyOf())
+            true
+        }
+        assertTrue(res.isSuccess)
+        assertEquals(listOf(120, 200), delays)
+        assertEquals(2, snapshots.size)
+
+        val red = 0xFFFF0000.toInt()
+        val green = 0xFF00FF00.toInt()
+        val blue = 0xFF0000FF.toInt()
+        // Frame 0: solid red
+        assertEquals(listOf(red, red, red, red), snapshots[0].toList())
+        // Frame 1: transparent index 0 preserves red, draws green at (1,0) and blue at (1,1)
+        assertEquals(listOf(red, green, red, blue), snapshots[1].toList())
+    }
+
+    private fun buildSyntheticTwoFrameGif(): ByteArray {
+        fun packLzwCodes(codes: List<Pair<Int, Int>>): ByteArray {
+            val out = ByteArrayOutputStream()
+            var acc = 0
+            var bits = 0
+            for ((code, width) in codes) {
+                acc = acc or (code shl bits)
+                bits += width
+                while (bits >= 8) {
+                    out.write(acc and 0xFF)
+                    acc = acc shr 8
+                    bits -= 8
+                }
+            }
+            if (bits > 0) out.write(acc and 0xFF)
+            return out.toByteArray()
+        }
+
+        val out = ByteArrayOutputStream()
+        // Header
+        out.write("GIF89a".toByteArray(Charsets.US_ASCII))
+        // Logical Screen Descriptor: 2x2, GCT flag=1, color res=1, size=1 (4 colors)
+        out.write(byteArrayOf(2, 0, 2, 0, 0x91.toByte(), 0, 0))
+        // Global Color Table: 0=black, 1=red, 2=green, 3=blue
+        out.write(
+            byteArrayOf(
+                0x00, 0x00, 0x00,
+                0xFF.toByte(), 0x00, 0x00,
+                0x00, 0xFF.toByte(), 0x00,
+                0x00, 0x00, 0xFF.toByte()
+            )
+        )
+        // Frame 0 GCE: disposal=1 (keep), no transparency, delay=12cs (120ms)
+        out.write(byteArrayOf(0x21, 0xF9.toByte(), 4, 0x04, 12, 0, 0, 0))
+        // Frame 0 Image Descriptor: 0,0, 2x2, no LCT
+        out.write(byteArrayOf(0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0))
+        // LZW min code size = 2; codes for [1, 1, 1, 1]:
+        // clear(4)/3, 1/3, 1/3(avail=7), 1/3(avail=8 -> codeSize=4), 1/4, end(5)/4
+        val lzw0 = packLzwCodes(listOf(4 to 3, 1 to 3, 1 to 3, 1 to 3, 1 to 4, 5 to 4))
+        out.write(2)
+        out.write(lzw0.size)
+        out.write(lzw0)
+        out.write(0)
+
+        // Frame 1 GCE: disposal=0, transparency=1 (index 0), delay=20cs (200ms)
+        out.write(byteArrayOf(0x21, 0xF9.toByte(), 4, 0x01, 20, 0, 0, 0))
+        // Frame 1 Image Descriptor: 0,0, 2x2, no LCT
+        out.write(byteArrayOf(0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0))
+        // LZW min code size = 2; codes for [0, 2, 0, 3]:
+        val lzw1 = packLzwCodes(listOf(4 to 3, 0 to 3, 2 to 3, 0 to 3, 3 to 4, 5 to 4))
+        out.write(2)
+        out.write(lzw1.size)
+        out.write(lzw1)
+        out.write(0)
+
+        // Trailer
+        out.write(0x3B)
+        return out.toByteArray()
     }
 }

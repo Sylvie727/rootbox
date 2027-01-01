@@ -15,10 +15,14 @@ import dev.rootbox.app.features.apps.AppFilter
 import dev.rootbox.app.features.apps.AppManagerRepository
 import dev.rootbox.app.features.apps.ManagedApp
 import dev.rootbox.app.features.customization.bootanim.BootAnimEnvironmentState
+import dev.rootbox.app.features.customization.bootanim.BootAnimConvertOptions
 import dev.rootbox.app.features.customization.bootanim.BootAnimImportResult
+import dev.rootbox.app.features.customization.bootanim.BootAnimMediaConverter
 import dev.rootbox.app.features.customization.bootanim.BootAnimModuleManager
+import dev.rootbox.app.features.customization.bootanim.BootAnimSourceKind
 import dev.rootbox.app.features.customization.bootanim.BootAnimStore
 import dev.rootbox.app.features.customization.bootanim.ImportedBootAnim
+import dev.rootbox.app.features.customization.bootanim.MediaProbeInfo
 import dev.rootbox.app.features.customization.fonts.CustomApplyResult
 import dev.rootbox.app.features.customization.fonts.FontApplyConfig
 import dev.rootbox.app.features.customization.fonts.FontEnvironmentState
@@ -59,6 +63,7 @@ import dev.rootbox.app.features.tweaks.ThermalOverrideLevel
 import dev.rootbox.app.features.tweaks.UniversalSettingsState
 import dev.rootbox.app.features.tweaks.UniversalTweaksRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -157,7 +162,16 @@ data class RootBoxUiState(
     // Customization — Boot Animation
     val bootAnimEnv: BootAnimEnvironmentState = BootAnimEnvironmentState(),
     val bootAnimLibrary: List<ImportedBootAnim> = emptyList(),
-    val selectedBootAnimId: String? = null
+    val selectedBootAnimId: String? = null,
+    val pendingBootAnimMedia: PendingBootAnimMedia? = null
+)
+
+data class PendingBootAnimMedia(
+    val stagedPath: String,
+    val displayName: String,
+    val kind: BootAnimSourceKind,
+    val probe: MediaProbeInfo,
+    val switchToBootAnim: Boolean = false
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -170,6 +184,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val fileRepo = FileExplorerRepository()
     private val fontStore = FontLibraryStore(application)
     private val bootAnimStore = BootAnimStore(application)
+    private var bootAnimConvertJob: Job? = null
+    private val cancelBootAnimConvert = AtomicBoolean(false)
     private val isRefreshingSnapshot = AtomicBoolean(false)
     private val isRefreshingLogs = AtomicBoolean(false)
     private val isRefreshingTweaks = AtomicBoolean(false)
@@ -1368,9 +1384,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun importBootAnimFromUri(uri: Uri) {
         viewModelScope.launch {
-            _state.update { it.copy(busyActionLabel = "Validating & repacking bootanimation.zip…") }
-            val result = withContext(Dispatchers.IO) { bootAnimStore.importFromUri(uri) }
-            handleBootAnimImportResult(result)
+            _state.update { it.copy(busyActionLabel = "Inspecting selected file…") }
+            val staged = withContext(Dispatchers.IO) { bootAnimStore.stageUriToCache(uri) }
+            staged.fold(
+                onSuccess = { (file, name, kind) ->
+                    if (kind == BootAnimSourceKind.ZIP) {
+                        _state.update { it.copy(busyActionLabel = "Validating & repacking bootanimation.zip…") }
+                        val result = try {
+                            withContext(Dispatchers.IO) { bootAnimStore.importFromFile(file, name) }
+                        } finally {
+                            file.delete()
+                        }
+                        handleBootAnimImportResult(result)
+                    } else {
+                        val probe = withContext(Dispatchers.IO) { BootAnimMediaConverter.probeMedia(file, kind) }
+                        _state.update {
+                            it.copy(
+                                busyActionLabel = null,
+                                pendingBootAnimMedia = PendingBootAnimMedia(
+                                    stagedPath = file.absolutePath,
+                                    displayName = name,
+                                    kind = kind,
+                                    probe = probe,
+                                    switchToBootAnim = false
+                                )
+                            )
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    _state.update { it.copy(busyActionLabel = null) }
+                    postMessage(err.message ?: "Failed to read selected file.")
+                }
+            )
         }
     }
 
@@ -1379,17 +1425,95 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val ctx = getApplication<Application>()
             _state.update { it.copy(busyActionLabel = "Importing ${entry.name}…") }
             val staged = fileRepo.copyToCacheForExport(entry.fullPath, ctx.cacheDir, entry.name)
-            val result = staged.fold(
+            staged.fold(
                 onSuccess = { file ->
-                    try {
-                        withContext(Dispatchers.IO) { bootAnimStore.importFromFile(file, entry.name) }
-                    } finally {
-                        file.delete()
+                    val header = withContext(Dispatchers.IO) { bootAnimStore.readHeaderBytes(file) }
+                    val kind = BootAnimMediaConverter.detectSourceKind(entry.name, null, header)
+                    when (kind) {
+                        BootAnimSourceKind.ZIP -> {
+                            val result = try {
+                                withContext(Dispatchers.IO) { bootAnimStore.importFromFile(file, entry.name) }
+                            } finally {
+                                file.delete()
+                            }
+                            handleBootAnimImportResult(result, switchToBootAnim = true)
+                        }
+                        BootAnimSourceKind.GIF, BootAnimSourceKind.VIDEO -> {
+                            val probe = withContext(Dispatchers.IO) { BootAnimMediaConverter.probeMedia(file, kind) }
+                            _state.update {
+                                it.copy(
+                                    busyActionLabel = null,
+                                    pendingBootAnimMedia = PendingBootAnimMedia(
+                                        stagedPath = file.absolutePath,
+                                        displayName = entry.name,
+                                        kind = kind,
+                                        probe = probe,
+                                        switchToBootAnim = true
+                                    )
+                                )
+                            }
+                        }
+                        BootAnimSourceKind.UNSUPPORTED -> {
+                            file.delete()
+                            _state.update { it.copy(busyActionLabel = null) }
+                            postMessage("Unsupported file type. Pick a bootanimation.zip, GIF, or MP4 video.")
+                        }
                     }
                 },
-                onFailure = { BootAnimImportResult.Failure(it.message ?: "Could not read ZIP file.") }
+                onFailure = { err ->
+                    _state.update { it.copy(busyActionLabel = null) }
+                    postMessage(err.message ?: "Could not read selected file.")
+                }
             )
-            handleBootAnimImportResult(result, switchToBootAnim = true)
+        }
+    }
+
+    fun dismissPendingBootAnimMedia() {
+        val pending = _state.value.pendingBootAnimMedia
+        if (pending != null) {
+            File(pending.stagedPath).delete()
+        }
+        _state.update { it.copy(pendingBootAnimMedia = null) }
+    }
+
+    fun convertAndImportBootAnim(options: BootAnimConvertOptions) {
+        val pending = _state.value.pendingBootAnimMedia ?: return
+        _state.update { it.copy(pendingBootAnimMedia = null, busyActionLabel = "Preparing ${pending.kind.badgeLabel} converter…") }
+        cancelBootAnimConvert.set(false)
+        bootAnimConvertJob?.cancel()
+        bootAnimConvertJob = viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val srcFile = File(pending.stagedPath)
+            val outZip = File(ctx.cacheDir, "bootanim_conv_${UUID.randomUUID()}.zip")
+            try {
+                val convertResult = withContext(Dispatchers.IO) {
+                    val onProgress: (Int, Int, String) -> Unit = { _, _, label ->
+                        _state.update { it.copy(busyActionLabel = label) }
+                    }
+                    val cancelled: () -> Boolean = { cancelBootAnimConvert.get() }
+                    if (pending.kind == BootAnimSourceKind.GIF) {
+                        BootAnimMediaConverter.convertGifToBootAnimZip(srcFile, outZip, options, onProgress, cancelled)
+                    } else {
+                        BootAnimMediaConverter.convertVideoToBootAnimZip(srcFile, outZip, options, onProgress, cancelled)
+                    }
+                }
+                convertResult.fold(
+                    onSuccess = {
+                        _state.update { it.copy(busyActionLabel = "Finalizing bootanimation.zip…") }
+                        val importRes = withContext(Dispatchers.IO) {
+                            bootAnimStore.importConvertedZip(outZip, pending.displayName, pending.kind)
+                        }
+                        handleBootAnimImportResult(importRes, switchToBootAnim = pending.switchToBootAnim)
+                    },
+                    onFailure = { err ->
+                        _state.update { it.copy(busyActionLabel = null) }
+                        postMessage(err.message ?: "Failed to convert ${pending.kind.badgeLabel}.")
+                    }
+                )
+            } finally {
+                srcFile.delete()
+                outZip.delete()
+            }
         }
     }
 

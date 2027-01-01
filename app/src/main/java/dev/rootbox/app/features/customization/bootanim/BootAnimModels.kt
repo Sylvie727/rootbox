@@ -25,7 +25,8 @@ data class BootAnimMetadata(
     val totalFrames: Int = 0,
     val isStoredUncompressed: Boolean = true,
     val wasRepackedStored: Boolean = false,
-    val fileSizeBytes: Long = 0L
+    val fileSizeBytes: Long = 0L,
+    val sourceKind: String = "ZIP"
 ) {
     val resolutionLabel: String get() = "${width}×${height}"
     val durationEstimateSec: Float get() = if (fps > 0) totalFrames.toFloat() / fps.toFloat() else 0f

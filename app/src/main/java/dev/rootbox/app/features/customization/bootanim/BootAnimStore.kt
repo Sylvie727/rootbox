@@ -75,10 +75,65 @@ class BootAnimStore(private val context: Context) {
     }
 
     fun importFromFile(sourceFile: File, displayName: String = sourceFile.name): BootAnimImportResult {
-        return importVerifiedFile(sourceFile, displayName)
+        return importVerifiedFile(sourceFile, displayName, sourceKind = "ZIP")
     }
 
-    private fun importVerifiedFile(tempFile: File, rawDisplayName: String): BootAnimImportResult {
+    fun importConvertedZip(zipFile: File, originalDisplayName: String, sourceKind: BootAnimSourceKind): BootAnimImportResult {
+        return importVerifiedFile(zipFile, originalDisplayName, sourceKind = sourceKind.badgeLabel)
+    }
+
+    fun stageUriToCache(uri: Uri): Result<Triple<File, String, BootAnimSourceKind>> = runCatching {
+        val displayName = resolveDisplayName(uri) ?: "bootanimation"
+        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        val tempFile = File(context.cacheDir, "bootanim_stage_${UUID.randomUUID()}.tmp")
+        try {
+            val input = context.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("Could not open selected file.")
+            input.use { src ->
+                FileOutputStream(tempFile).use { dst ->
+                    val buf = ByteArray(32 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = src.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > BootAnimParser.MAX_ZIP_BYTES) {
+                            throw IllegalArgumentException("File exceeds the 100 MB safety limit.")
+                        }
+                        dst.write(buf, 0, n)
+                    }
+                }
+            }
+            val header = readHeaderBytes(tempFile)
+            val kind = BootAnimMediaConverter.detectSourceKind(displayName, mime, header)
+            if (kind == BootAnimSourceKind.UNSUPPORTED) {
+                tempFile.delete()
+                throw IllegalArgumentException("Unsupported file type. Pick a bootanimation.zip, GIF, or MP4 video.")
+            }
+            if (kind == BootAnimSourceKind.GIF && tempFile.length() > GifFrameDecoder.MAX_GIF_BYTES) {
+                tempFile.delete()
+                throw IllegalArgumentException("GIF exceeds the 50 MB safety limit.")
+            }
+            Triple(tempFile, displayName, kind)
+        } catch (e: Exception) {
+            tempFile.delete()
+            throw e
+        }
+    }
+
+    fun readHeaderBytes(file: File, maxBytes: Int = 16): ByteArray = runCatching {
+        file.inputStream().use { ins ->
+            val buf = ByteArray(maxBytes)
+            val n = ins.read(buf)
+            if (n > 0) buf.copyOf(n) else ByteArray(0)
+        }
+    }.getOrDefault(ByteArray(0))
+
+    private fun importVerifiedFile(
+        tempFile: File,
+        rawDisplayName: String,
+        sourceKind: String = "ZIP"
+    ): BootAnimImportResult {
         val parsed = BootAnimParser.parseZip(tempFile)
         if (parsed is BootAnimParseResult.Invalid) {
             return BootAnimImportResult.Failure(parsed.reason)
@@ -124,7 +179,8 @@ class BootAnimStore(private val context: Context) {
             metadata = valid.metadata.copy(
                 isStoredUncompressed = true,
                 wasRepackedStored = repacked,
-                fileSizeBytes = targetZip.length()
+                fileSizeBytes = targetZip.length(),
+                sourceKind = sourceKind
             ),
             importedAtMs = System.currentTimeMillis()
         )
@@ -214,6 +270,7 @@ class BootAnimStore(private val context: Context) {
             put("isStoredUncompressed", item.metadata.isStoredUncompressed)
             put("wasRepackedStored", item.metadata.wasRepackedStored)
             put("fileSizeBytes", item.metadata.fileSizeBytes)
+            put("sourceKind", item.metadata.sourceKind)
             put("parts", JSONArray().apply {
                 item.metadata.parts.forEach { p ->
                     put(JSONObject().apply {
@@ -262,7 +319,8 @@ class BootAnimStore(private val context: Context) {
                 totalFrames = metaObj.optInt("totalFrames", 0),
                 isStoredUncompressed = metaObj.optBoolean("isStoredUncompressed", true),
                 wasRepackedStored = metaObj.optBoolean("wasRepackedStored", false),
-                fileSizeBytes = metaObj.optLong("fileSizeBytes", 0L)
+                fileSizeBytes = metaObj.optLong("fileSizeBytes", 0L),
+                sourceKind = metaObj.optString("sourceKind", "ZIP").ifBlank { "ZIP" }
             )
         )
     } catch (_: Exception) {

@@ -66,7 +66,17 @@ data class RootFileEntry(
         get() = nameLower.endsWith(".zip") &&
             (nameLower.contains("bootanim") || nameLower.contains("boot_anim") || fullPath.contains("/media/"))
 
+    val isGifOrVideo: Boolean
+        get() {
+            val ext = name.substringAfterLast('.', "").lowercase()
+            return ext in BOOT_ANIM_MEDIA_EXTENSIONS
+        }
+
+    val isBootAnimImportable: Boolean
+        get() = isBootAnimZip || isGifOrVideo
+
     private companion object {
+        val BOOT_ANIM_MEDIA_EXTENSIONS = setOf("gif", "mp4", "m4v", "mov", "webm", "mkv")
         val TEXT_EXTENSIONS = setOf(
             "txt", "md", "sh", "bash", "zsh", "prop", "conf", "cfg", "ini", "json", "xml",
             "yaml", "yml", "toml", "log", "rc", "csv", "tsv", "py", "kt", "java", "c", "h",

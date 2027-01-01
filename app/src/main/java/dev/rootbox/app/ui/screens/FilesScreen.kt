@@ -500,8 +500,11 @@ fun FilesScreen(
                             viewModel.importFontFromRootPath(entry)
                         }
                     }
-                    if (entry.isBootAnimZip) {
-                        FileActionItem("Import as Boot Animation", Icons.Rounded.Movie) {
+                    if (entry.isBootAnimImportable) {
+                        FileActionItem(
+                            label = if (entry.isGifOrVideo) "Convert & Import as Boot Animation" else "Import as Boot Animation",
+                            icon = Icons.Rounded.Movie
+                        ) {
                             actionEntry = null
                             viewModel.importBootAnimFromRootPath(entry)
                         }

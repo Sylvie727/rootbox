@@ -21,8 +21,8 @@ object BootAnimModuleManager {
     const val STATE_DIR = "/data/adb/rootbox_bootanim"
     const val ACTIVE_STATE_PATH = "$STATE_DIR/active_state.json"
 
-    private const val MODULE_VERSION = "2.0.0"
-    private const val MODULE_VERSION_CODE = "1"
+    private const val MODULE_VERSION = "2.1.0"
+    private const val MODULE_VERSION_CODE = "2"
 
     private val CANDIDATE_TARGET_PATHS = listOf(
         "/product/media/bootanimation.zip",

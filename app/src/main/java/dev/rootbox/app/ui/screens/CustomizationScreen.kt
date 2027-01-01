@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.FontDownload
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -46,6 +47,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -62,6 +64,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.rootbox.app.features.customization.bootanim.BootAnimModuleStatus
+import dev.rootbox.app.features.customization.bootanim.BootAnimMediaConverter
+import dev.rootbox.app.features.customization.bootanim.BootAnimSourceKind
 import dev.rootbox.app.features.customization.bootanim.ImportedBootAnim
 import dev.rootbox.app.features.customization.fonts.FontModuleStatus
 import dev.rootbox.app.features.customization.fonts.FontSlot
@@ -70,6 +74,7 @@ import dev.rootbox.app.features.customization.fonts.ImportedFont
 import dev.rootbox.app.features.files.FileExplorerParsers
 import dev.rootbox.app.ui.CustomSubTab
 import dev.rootbox.app.ui.MainViewModel
+import dev.rootbox.app.ui.PendingBootAnimMedia
 import dev.rootbox.app.ui.RootBoxUiState
 import dev.rootbox.app.ui.components.ConfirmActionDialog
 import dev.rootbox.app.ui.components.EmptyStateCard
@@ -462,7 +467,7 @@ private fun BootAnimSubScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Systemless Boot Animation", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text("Auto-validates desc.txt & repacks as STORED", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Supports ZIP, GIF, and MP4 • Auto-packs STORED", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         IconButton(onClick = { viewModel.refreshBootAnimEnvironment() }) {
                             Icon(Icons.Rounded.Refresh, contentDescription = "Refresh bootanim status")
@@ -519,9 +524,9 @@ private fun BootAnimSubScreen(
         item {
             SectionHeader(
                 title = "Boot Animation Library (${state.bootAnimLibrary.size})",
-                subtitle = "Valid bootanimation.zip packages stored uncompressed",
+                subtitle = "ZIP, GIF, or MP4 converted to uncompressed bootanimation.zip",
                 trailing = {
-                    Button(onClick = { importLauncher.launch(arrayOf("application/zip", "*/*")) }) {
+                    Button(onClick = { importLauncher.launch(arrayOf("application/zip", "image/gif", "video/mp4", "video/webm", "video/*", "*/*")) }) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Import")
@@ -534,10 +539,10 @@ private fun BootAnimSubScreen(
             item {
                 EmptyStateCard(
                     title = "No Boot Animations Imported",
-                    body = "Import a valid bootanimation.zip (must contain desc.txt and frame folders). Compressed ZIPs are automatically repacked as uncompressed STORED for Android compatibility.",
+                    body = "Import a bootanimation.zip, animated GIF, or MP4 video. GIFs and videos are converted offline into uncompressed STORED bootanimation.zip packages.",
                     icon = Icons.Rounded.Movie,
-                    actionLabel = "Import bootanimation.zip",
-                    onAction = { importLauncher.launch(arrayOf("application/zip", "*/*")) }
+                    actionLabel = "Import ZIP, GIF, or MP4",
+                    onAction = { importLauncher.launch(arrayOf("application/zip", "image/gif", "video/mp4", "video/webm", "video/*", "*/*")) }
                 )
             }
         } else {
@@ -562,6 +567,127 @@ private fun BootAnimSubScreen(
             onDismiss = { showRestoreConfirm = false }
         )
     }
+
+    state.pendingBootAnimMedia?.let { pending ->
+        BootAnimConvertDialog(
+            pending = pending,
+            onConvert = { opts -> viewModel.convertAndImportBootAnim(opts) },
+            onDismiss = { viewModel.dismissPendingBootAnimMedia() }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BootAnimConvertDialog(
+    pending: PendingBootAnimMedia,
+    onConvert: (dev.rootbox.app.features.customization.bootanim.BootAnimConvertOptions) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val defaults = remember(pending.kind) { BootAnimMediaConverter.defaultOptionsFor(pending.kind) }
+    var maxDim by remember(pending.stagedPath) { mutableStateOf(defaults.maxDimension) }
+    var targetFps by remember(pending.stagedPath) { mutableStateOf(defaults.targetFps) }
+    var cropToFill by remember(pending.stagedPath) { mutableStateOf(defaults.cropToFill) }
+    var loopForever by remember(pending.stagedPath) { mutableStateOf(defaults.loopForever) }
+    var useJpeg by remember(pending.stagedPath) { mutableStateOf(defaults.useJpegFrames) }
+    var maxDurSec by remember(pending.stagedPath) { mutableStateOf(defaults.maxDurationSec) }
+
+    val isVideo = pending.kind == BootAnimSourceKind.VIDEO
+    val srcInfo = buildString {
+        if (pending.probe.width > 0 && pending.probe.height > 0) {
+            append("${pending.probe.width}×${pending.probe.height}")
+        }
+        if (pending.probe.durationMs > 0L) {
+            if (isNotEmpty()) append(" • ")
+            append(String.format(Locale.US, "%.1fs", pending.probe.durationMs / 1000f))
+        }
+        if (pending.probe.fileSizeBytes > 0L) {
+            if (isNotEmpty()) append(" • ")
+            append(FileExplorerParsers.formatFileSize(pending.probe.fileSizeBytes))
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text("Convert ${pending.kind.badgeLabel} to Boot Animation", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(pending.displayName, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (srcInfo.isNotBlank()) {
+                    Text(srcInfo, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+
+                Text("Max Canvas Side", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(720 to "720p", 1080 to "1080p", 0 to "Source").forEach { (dim, label) ->
+                        FilterChip(selected = maxDim == dim, onClick = { maxDim = dim }, label = { Text(label) })
+                    }
+                }
+
+                Text("Frame Rate (FPS)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val fpsOptions = if (isVideo) listOf(15 to "15", 24 to "24", 30 to "30")
+                    else listOf(0 to "Auto", 15 to "15", 24 to "24", 30 to "30")
+                    fpsOptions.forEach { (fps, label) ->
+                        FilterChip(selected = targetFps == fps, onClick = { targetFps = fps }, label = { Text(label) })
+                    }
+                }
+
+                if (isVideo) {
+                    Text("Max Duration", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(5 to "5s", 8 to "8s", 12 to "12s").forEach { (sec, label) ->
+                            FilterChip(selected = maxDurSec == sec, onClick = { maxDurSec = sec }, label = { Text(label) })
+                        }
+                    }
+                }
+
+                Text("Scaling & Playback", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = !cropToFill, onClick = { cropToFill = false }, label = { Text("Fit") })
+                    FilterChip(selected = cropToFill, onClick = { cropToFill = true }, label = { Text("Crop Fill") })
+                    FilterChip(selected = loopForever, onClick = { loopForever = true }, label = { Text("Loop") })
+                    FilterChip(selected = !loopForever, onClick = { loopForever = false }, label = { Text("Play Once") })
+                }
+
+                Text("Frame Format", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = !useJpeg, onClick = { useJpeg = false }, label = { Text("PNG (Sharp)") })
+                    FilterChip(selected = useJpeg, onClick = { useJpeg = true }, label = { Text("JPG (Compact)") })
+                }
+
+                Text(
+                    text = if (isVideo) "Audio is stripped (Android boot animations are silent). Capped at ${BootAnimMediaConverter.MAX_VIDEO_FRAMES} frames."
+                    else "Converted offline to uncompressed STORED ZIP (capped at ${BootAnimMediaConverter.MAX_GIF_FRAMES} frames).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConvert(
+                        defaults.copy(
+                            maxDimension = maxDim,
+                            targetFps = targetFps,
+                            cropToFill = cropToFill,
+                            loopForever = loopForever,
+                            useJpegFrames = useJpeg,
+                            maxDurationSec = maxDurSec
+                        )
+                    )
+                }
+            ) {
+                Text("Convert & Import")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -604,6 +730,9 @@ private fun BootAnimPreviewCard(
                 }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (item.metadata.sourceKind != "ZIP") {
+                    StatusPill("From ${item.metadata.sourceKind}", MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.primary)
+                }
                 StatusPill(item.metadata.resolutionLabel, MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.primary)
                 StatusPill("${item.metadata.fps} FPS", MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.onSurface)
                 StatusPill("${item.metadata.totalFrames} frames", MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.onSurface)
@@ -665,7 +794,7 @@ private fun BootAnimLibraryRow(
             Column(modifier = Modifier.weight(1f)) {
                 Text(item.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    "${item.metadata.resolutionLabel} • ${item.metadata.fps} FPS • ${item.metadata.totalFrames} frames • ${FileExplorerParsers.formatFileSize(item.metadata.fileSizeBytes)}",
+                    "${if (item.metadata.sourceKind != "ZIP") "${item.metadata.sourceKind} • " else ""}${item.metadata.resolutionLabel} • ${item.metadata.fps} FPS • ${item.metadata.totalFrames} frames • ${FileExplorerParsers.formatFileSize(item.metadata.fileSizeBytes)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
