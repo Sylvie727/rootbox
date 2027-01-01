@@ -16,10 +16,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeviceThermostat
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FontDownload
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
@@ -27,6 +32,7 @@ import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -47,8 +53,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.rootbox.app.ui.MainViewModel
+import dev.rootbox.app.ui.CustomSubTab
 import dev.rootbox.app.ui.RootBoxTab
 import dev.rootbox.app.ui.RootBoxUiState
+import dev.rootbox.app.ui.ToolsSubTab
 import dev.rootbox.app.ui.components.ConfirmActionDialog
 import dev.rootbox.app.ui.components.MetricMiniCard
 import dev.rootbox.app.ui.components.SectionHeader
@@ -219,6 +227,44 @@ fun DashboardScreen(
         }
 
         if (env.hasRoot) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Quick Jump", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            AssistChip(
+                                onClick = { onJumpToTab(RootBoxTab.FILES) },
+                                label = { Text("Files") },
+                                leadingIcon = { Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            )
+                            AssistChip(
+                                onClick = { viewModel.jumpToCustom(CustomSubTab.FONTS) },
+                                label = { Text("Fonts") },
+                                leadingIcon = { Icon(Icons.Rounded.FontDownload, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            )
+                            AssistChip(
+                                onClick = { viewModel.jumpToCustom(CustomSubTab.BOOT_ANIM) },
+                                label = { Text("Boot Anim") },
+                                leadingIcon = { Icon(Icons.Rounded.Movie, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            )
+                            AssistChip(
+                                onClick = { viewModel.jumpToTools(ToolsSubTab.APPS) },
+                                label = { Text("Apps") },
+                                leadingIcon = { Icon(Icons.Rounded.Apps, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            )
+                            AssistChip(
+                                onClick = { viewModel.jumpToTools(ToolsSubTab.MODULES) },
+                                label = { Text("Modules") },
+                                leadingIcon = { Icon(Icons.Rounded.Extension, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            )
+                        }
+                    }
+                }
+            }
+
             item {
                 SectionHeader(
                     title = "Live Vitals",

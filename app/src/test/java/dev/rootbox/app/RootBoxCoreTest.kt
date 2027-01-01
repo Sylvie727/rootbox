@@ -7,6 +7,18 @@ import dev.rootbox.app.core.RomFamily
 import dev.rootbox.app.core.ShellEscape
 import dev.rootbox.app.features.apps.AppParsers
 import dev.rootbox.app.features.apps.AppRiskLevel
+import dev.rootbox.app.features.customization.bootanim.BootAnimParseResult
+import dev.rootbox.app.features.customization.bootanim.BootAnimParser
+import dev.rootbox.app.features.customization.fonts.FontApplyConfig
+import dev.rootbox.app.features.customization.fonts.FontFormat
+import dev.rootbox.app.features.customization.fonts.FontMetadata
+import dev.rootbox.app.features.customization.fonts.FontParseResult
+import dev.rootbox.app.features.customization.fonts.FontParser
+import dev.rootbox.app.features.customization.fonts.FontTargetPlanner
+import dev.rootbox.app.features.customization.fonts.ImportedFont
+import dev.rootbox.app.features.files.FileEntryType
+import dev.rootbox.app.features.files.FileExplorerParsers
+import dev.rootbox.app.features.files.FileSortMode
 import dev.rootbox.app.features.modules.ModuleParsers
 import dev.rootbox.app.features.monitor.LogLevel
 import dev.rootbox.app.features.monitor.LogSource
@@ -22,6 +34,13 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class RootBoxCoreTest {
 
@@ -274,5 +293,156 @@ class RootBoxCoreTest {
         val settings = UniversalTweaksParsers.parseSettingsList("font_scale=1.15\nshow_touches=1\n", SettingsNamespace.SYSTEM)
         assertEquals(2, settings.size)
         assertEquals(250, UniversalTweaksParsers.celsiusToTenths(25.0f))
+    }
+
+    @Test
+    fun fileExplorerParsersHandleHiddenFilesSymlinksGuardsAndOctalModes() {
+        val lsSample = """
+            total 24
+            drwxr-xr-x 2 root root 4096 2026-12-01 09:30:00.000000000 +0000 .hidden_dir
+            -rw------- 1 root root 128 2026-12-01 09:31:00.000000000 +0000 .secret
+            lrwxrwxrwx 1 root root 14 2026-12-01 09:32:00.000000000 +0000 bin -> /system/bin
+            -rw-r--r-- 1 system system 2048 2026-12-01 09:33:00.000000000 +0000 build.prop
+        """.trimIndent()
+
+        val parsed = FileExplorerParsers.parseLsOutput("/system", lsSample)
+        assertEquals(4, parsed.size)
+        assertTrue(parsed.first { it.name == ".hidden_dir" }.isHidden)
+        assertTrue(parsed.first { it.name == ".secret" }.isHidden)
+        assertEquals("0600", parsed.first { it.name == ".secret" }.octalMode)
+        val link = parsed.first { it.name == "bin" }
+        assertEquals(FileEntryType.SYMLINK, link.type)
+        assertEquals("/system/bin", link.symlinkTarget)
+        val prop = parsed.first { it.name == "build.prop" }
+        assertTrue(prop.isProbablyText)
+        assertEquals("0644", prop.octalMode)
+
+        val sorted = FileExplorerParsers.sortEntries(parsed, FileSortMode.NAME_ASC)
+        assertEquals(".hidden_dir", sorted.first().name) // folders first
+
+        assertEquals("/a/c", FileExplorerParsers.normalizePath("/a/b/../c/"))
+        assertEquals("/system", FileExplorerParsers.parentPath("/system/build.prop"))
+        assertTrue(FileExplorerParsers.isProtectedSystemPath("/"))
+        assertTrue(FileExplorerParsers.isProtectedSystemPath("/data/adb/modules"))
+        assertFalse(FileExplorerParsers.isProtectedSystemPath("/data/local/tmp/test.txt"))
+        assertTrue(FileExplorerParsers.isVirtualReadOnlyPath("/proc/cpuinfo"))
+        assertFalse(FileExplorerParsers.isValidEntryName("../bad"))
+        assertTrue(FileExplorerParsers.isValidEntryName(".nomedia"))
+
+        assertEquals("0755", FileExplorerParsers.symbolicModeToOctal("-rwxr-xr-x"))
+        assertEquals("4755", FileExplorerParsers.symbolicModeToOctal("-rwsr-xr-x"))
+        assertEquals("0644", FileExplorerParsers.permissionsToOctal(FileExplorerParsers.octalToPermissions("0644")))
+        assertTrue(FileExplorerParsers.isValidChmodOctal("755"))
+        assertFalse(FileExplorerParsers.isValidChmodOctal("999"))
+        assertTrue(FileExplorerParsers.isValidChownSpec("0:0"))
+        assertFalse(FileExplorerParsers.isValidChownSpec("root;id"))
+
+        val crumbs = FileExplorerParsers.breadcrumbs("/data/adb/modules")
+        assertEquals(4, crumbs.size)
+        assertEquals("modules" to "/data/adb/modules", crumbs.last())
+    }
+
+    @Test
+    fun fontParserAndPlannerValidateFontsAndClassifyOemTargets() {
+        assertTrue(ShellEscape.isSafeFontFileName("Roboto-Regular.ttf"))
+        assertFalse(ShellEscape.isSafeFontFileName("../evil.ttf"))
+
+        // Reject invalid / webfont / TTC headers
+        val tiny = ByteArray(16)
+        assertTrue(FontParser.parseBytes(tiny) is FontParseResult.Invalid)
+
+        val ttcf = ByteArray(200)
+        ByteBuffer.wrap(ttcf).order(ByteOrder.BIG_ENDIAN).putInt(0, 0x74746366)
+        assertTrue(FontParser.parseBytes(ttcf) is FontParseResult.Invalid)
+
+        val woff2 = ByteArray(200)
+        ByteBuffer.wrap(woff2).order(ByteOrder.BIG_ENDIAN).putInt(0, 0x774F4632)
+        assertTrue(FontParser.parseBytes(woff2) is FontParseResult.Invalid)
+
+        // Minimal valid SFNT structure
+        val buf = ByteBuffer.allocate(256).order(ByteOrder.BIG_ENDIAN)
+        buf.putInt(0, 0x00010000) // TTF 1.0
+        buf.putShort(4, 3) // 3 tables: head, name, cmap
+        val tags = listOf("head", "name", "cmap")
+        var off = 64
+        tags.forEachIndexed { idx, tag ->
+            val rec = 12 + idx * 16
+            tag.toByteArray(Charsets.US_ASCII).copyInto(buf.array(), rec)
+            buf.putInt(rec + 8, off)
+            buf.putInt(rec + 12, 32)
+            off += 32
+        }
+        val validParsed = FontParser.parseBytes(buf.array(), "MyFont_Regular.ttf")
+        assertTrue(validParsed is FontParseResult.Valid)
+        assertEquals(FontFormat.TTF, (validParsed as FontParseResult.Valid).metadata.format)
+
+        val targets = FontTargetPlanner.classifyDiscoveredFiles(
+            systemFiles = listOf("Roboto-Regular.ttf", "Roboto-Bold.ttf", "NotoColorEmoji.ttf", "DroidSansMono.ttf"),
+            productFiles = listOf("GoogleSans-Regular.ttf", "GoogleSans-Medium.ttf")
+        )
+        assertEquals("Google Sans (Pixel)", FontTargetPlanner.detectOemLabel(targets))
+        assertFalse(targets.any { it.fileName.contains("Emoji") })
+
+        val fakeFont = ImportedFont(
+            id = "f1",
+            fileName = "Demo.ttf",
+            storedPath = "/tmp/demo.ttf",
+            sha256 = "abc",
+            metadata = FontMetadata(FontFormat.TTF, "Demo", "Regular", "Demo Regular", "Demo", "1.0", 400, false, false, 1024),
+            importedAtMs = 1L
+        )
+        val plan = FontTargetPlanner.planReplacements(
+            config = FontApplyConfig(quickMode = true, quickFontId = "f1", includeSystemUi = true, includeOemBrandFonts = true, includeMonospace = false),
+            library = listOf(fakeFont),
+            availableTargets = targets
+        )
+        assertEquals(4, plan.size) // 2 Roboto + 2 GoogleSans, excludes Mono & Emoji
+    }
+
+    @Test
+    fun bootAnimParserValidatesDescTxtZipSlipAndStoredEntries() {
+        assertTrue(BootAnimParser.isSafeZipEntryPath("part0/0001.png"))
+        assertFalse(BootAnimParser.isSafeZipEntryPath("../escape.png"))
+        assertFalse(BootAnimParser.isSafeZipEntryPath("/absolute/path.png"))
+
+        val descOk = BootAnimParser.parseDescTxt("1080 2400 30\n#000000\np 1 0 part0\np 0 0 part1\n")
+        assertTrue(descOk.isSuccess)
+        val (dims, bg, parts) = descOk.getOrThrow()
+        assertEquals(Triple(1080, 2400, 30), dims)
+        assertEquals("#000000", bg)
+        assertEquals(2, parts.size)
+
+        assertTrue(BootAnimParser.parseDescTxt("1080 2400 999\np 1 0 part0\n").isFailure)
+        assertTrue(BootAnimParser.parseDescTxt("1080 2400 30\np 1 0 ../evil\n").isFailure)
+
+        // Build a valid STORED bootanimation.zip in temp dir
+        val tmpZip = File.createTempFile("bootanim_test_", ".zip")
+        try {
+            val descBytes = "1080 2400 30\np 1 0 part0\n".toByteArray(Charsets.UTF_8)
+            val frameBytes = ByteArray(160) { 0x42 }
+            ZipOutputStream(FileOutputStream(tmpZip)).use { out ->
+                out.setMethod(ZipOutputStream.STORED)
+                listOf("desc.txt" to descBytes, "part0/0001.png" to frameBytes).forEach { (name, data) ->
+                    val crc = CRC32().apply { update(data) }
+                    out.putNextEntry(ZipEntry(name).apply {
+                        method = ZipEntry.STORED
+                        size = data.size.toLong()
+                        compressedSize = data.size.toLong()
+                        this.crc = crc.value
+                    })
+                    out.write(data)
+                    out.closeEntry()
+                }
+            }
+            val res = BootAnimParser.parseZip(tmpZip)
+            assertTrue(res is BootAnimParseResult.Valid)
+            val valid = res as BootAnimParseResult.Valid
+            assertEquals(1080, valid.metadata.width)
+            assertEquals(1, valid.metadata.totalFrames)
+            assertTrue(valid.metadata.isStoredUncompressed)
+            assertEquals("part0/0001.png", valid.previewEntryName)
+        } finally {
+            tmpZip.delete()
+        }
     }
 }

@@ -18,11 +18,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Dashboard
-import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.MonitorHeart
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Terminal
@@ -63,11 +63,11 @@ import dev.rootbox.app.core.SuInvocationMode
 import dev.rootbox.app.ui.components.ConfirmActionDialog
 import dev.rootbox.app.ui.components.StatusPill
 import dev.rootbox.app.ui.screens.AccessDeniedScreen
-import dev.rootbox.app.ui.screens.AppsScreen
+import dev.rootbox.app.ui.screens.CustomizationScreen
 import dev.rootbox.app.ui.screens.DashboardScreen
-import dev.rootbox.app.ui.screens.ModulesScreen
+import dev.rootbox.app.ui.screens.FilesScreen
 import dev.rootbox.app.ui.screens.MonitorScreen
-import dev.rootbox.app.ui.screens.ScriptsScreen
+import dev.rootbox.app.ui.screens.ToolsHubScreen
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -143,9 +143,9 @@ fun RootBoxApp(viewModel: MainViewModel) {
                         val icon = when (tab) {
                             RootBoxTab.HOME -> Icons.Rounded.Dashboard
                             RootBoxTab.MONITOR -> Icons.Rounded.MonitorHeart
+                            RootBoxTab.FILES -> Icons.Rounded.Folder
+                            RootBoxTab.CUSTOM -> Icons.Rounded.Palette
                             RootBoxTab.TOOLS -> Icons.Rounded.Build
-                            RootBoxTab.APPS -> Icons.Rounded.Apps
-                            RootBoxTab.MODULES -> Icons.Rounded.Extension
                         }
                         NavigationBarItem(
                             selected = state.selectedTab == tab,
@@ -242,9 +242,9 @@ fun RootBoxApp(viewModel: MainViewModel) {
                             onJumpToTab = { viewModel.selectTab(it) }
                         )
                         RootBoxTab.MONITOR -> MonitorScreen(state = state, viewModel = viewModel)
-                        RootBoxTab.TOOLS -> ScriptsScreen(state = state, viewModel = viewModel)
-                        RootBoxTab.APPS -> AppsScreen(state = state, viewModel = viewModel)
-                        RootBoxTab.MODULES -> ModulesScreen(state = state, viewModel = viewModel)
+                        RootBoxTab.FILES -> FilesScreen(state = state, viewModel = viewModel)
+                        RootBoxTab.CUSTOM -> CustomizationScreen(state = state, viewModel = viewModel)
+                        RootBoxTab.TOOLS -> ToolsHubScreen(state = state, viewModel = viewModel)
                     }
                 }
             }

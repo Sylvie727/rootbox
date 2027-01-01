@@ -24,7 +24,15 @@ object ShellEscape {
         return HOST_TOKEN_REGEX.matches(token)
     }
 
+    /** Validates a standalone font file name (no path separators or traversal). */
+    fun isSafeFontFileName(name: String): Boolean {
+        if (name.isBlank() || name.length > 160) return false
+        if (name.contains('/') || name.contains('\\') || name.contains("..")) return false
+        return FONT_FILE_REGEX.matches(name)
+    }
+
     private val PACKAGE_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$")
     private val MODULE_ID_REGEX = Regex("^[A-Za-z0-9._-]+$")
     private val HOST_TOKEN_REGEX = Regex("^[A-Za-z0-9._:-]+$")
+    private val FONT_FILE_REGEX = Regex("^[A-Za-z0-9._-]+\\.(ttf|otf|TTF|OTF)$")
 }
