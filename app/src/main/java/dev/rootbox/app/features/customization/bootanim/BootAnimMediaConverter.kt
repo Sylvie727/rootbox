@@ -133,7 +133,8 @@ object BootAnimMediaConverter {
     ): String {
         val repeat = if (loopForever) 0 else 1
         val safeFps = fps.coerceIn(1, 60)
-        return "$width $height $safeFps\n$bgHex\np $repeat 0 part0\n"
+        val cleanHex = if (bgHex.startsWith("#")) bgHex else "#$bgHex"
+        return "$width $height $safeFps\np $repeat 0 part0 $cleanHex\n"
     }
 
     fun formatFrameEntryName(index: Int, useJpeg: Boolean): String {

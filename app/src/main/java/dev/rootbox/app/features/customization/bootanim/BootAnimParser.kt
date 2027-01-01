@@ -5,7 +5,11 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 sealed class BootAnimParseResult {
-    data class Valid(val metadata: BootAnimMetadata, val previewEntryName: String?) : BootAnimParseResult()
+    data class Valid(
+        val metadata: BootAnimMetadata,
+        val previewEntryName: String?,
+        val needsDescNormalization: Boolean = false
+    ) : BootAnimParseResult()
     data class Invalid(val reason: String) : BootAnimParseResult()
 }
 
@@ -17,6 +21,48 @@ object BootAnimParser {
 
     private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp")
     private val HEX_BG_REGEX = Regex("^#?[0-9A-Fa-f]{6}$")
+
+    /**
+     * Normalizes desc.txt for strict compatibility with AOSP BootAnimation::parseAnimationDesc():
+     * - Converts CRLF/CR to LF
+     * - Folds standalone #RRGGBB lines onto part lines (p/c/f), since AOSP ignores standalone hex lines
+     * - Always guarantees a trailing '\n' (AOSP stops parsing at strstr(s, "\n") == nullptr)
+     */
+    fun normalizeDescTxt(raw: String): String {
+        val lf = raw.replace("\r\n", "\n").replace("\r", "\n")
+        val lines = lf.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && (!it.startsWith("#") || HEX_BG_REGEX.matches(it)) }
+            .toList()
+        if (lines.isEmpty()) return lf.trimEnd() + "\n"
+
+        var pendingHex: String? = null
+        val out = mutableListOf<String>()
+        out.add(lines.first())
+        for (i in 1 until lines.size) {
+            val line = lines[i]
+            val tokens = line.split(Regex("\\s+"))
+            if (tokens.size == 1 && HEX_BG_REGEX.matches(tokens[0])) {
+                pendingHex = if (tokens[0].startsWith("#")) tokens[0] else "#${tokens[0]}"
+                continue
+            }
+            val first = tokens.firstOrNull()
+            if ((first == "p" || first == "c" || first == "f") && tokens.size >= 4) {
+                val hasInlineHex = tokens.drop(4).any { it.startsWith("#") && HEX_BG_REGEX.matches(it) }
+                if (!hasInlineHex && pendingHex != null) {
+                    val insertIdx = if (first == "f" && tokens.size >= 5 && tokens[4].toIntOrNull() != null) 5 else 4
+                    val mutable = tokens.toMutableList()
+                    mutable.add(insertIdx.coerceAtMost(mutable.size), pendingHex)
+                    out.add(mutable.joinToString(" "))
+                } else {
+                    out.add(tokens.joinToString(" "))
+                }
+            } else {
+                out.add(line)
+            }
+        }
+        return out.joinToString("\n") + "\n"
+    }
 
     fun parseDescTxt(raw: String): Result<Triple<Triple<Int, Int, Int>, String?, List<BootAnimPart>>> = runCatching {
         val lines = raw.lineSequence()
@@ -60,6 +106,10 @@ object BootAnimParser {
                 val folder = tokens[3].trim('/')
                 if (folder.isEmpty() || folder.contains("..") || folder.contains('\\')) {
                     throw IllegalArgumentException("Unsafe part folder path '$folder' in desc.txt.")
+                }
+                val inlineHex = tokens.drop(4).firstOrNull { it.startsWith("#") && HEX_BG_REGEX.matches(it) }
+                if (inlineHex != null && bgHex == null) {
+                    bgHex = inlineHex
                 }
                 parts.add(BootAnimPart(type = first, repeatCount = count.coerceAtLeast(0), pauseFrames = pause.coerceAtLeast(0), folder = folder))
             }
@@ -135,6 +185,8 @@ object BootAnimParser {
                 val desc = descEntry
                     ?: return BootAnimParseResult.Invalid("Missing desc.txt at the root of bootanimation.zip.")
                 val descText = zip.getInputStream(desc).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val normalizedDesc = normalizeDescTxt(descText)
+                val needsDescNorm = descText != normalizedDesc
                 val parsed = parseDescTxt(descText)
                     .getOrElse { return BootAnimParseResult.Invalid(it.message ?: "Invalid desc.txt.") }
 
@@ -168,7 +220,8 @@ object BootAnimParser {
                         wasRepackedStored = false,
                         fileSizeBytes = size
                     ),
-                    previewEntryName = previewEntry
+                    previewEntryName = previewEntry,
+                    needsDescNormalization = needsDescNorm
                 )
             }
         } catch (e: Exception) {

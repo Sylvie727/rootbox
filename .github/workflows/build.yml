@@ -42,7 +42,37 @@ jobs:
       - name: Run JVM unit tests
         run: gradle testDebugUnitTest --stacktrace
 
+      - name: Prepare release signing keystore (if configured)
+        id: signing
+        if: github.repository == 'Sylvie727/rootbox' && github.event_name != 'pull_request'
+        env:
+          ROOTBOX_KEYSTORE_BASE64: ${{ secrets.ROOTBOX_KEYSTORE_BASE64 }}
+          ROOTBOX_KEYSTORE_PASSWORD: ${{ secrets.ROOTBOX_KEYSTORE_PASSWORD }}
+          ROOTBOX_KEY_ALIAS: ${{ secrets.ROOTBOX_KEY_ALIAS }}
+          ROOTBOX_KEY_PASSWORD: ${{ secrets.ROOTBOX_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ROOTBOX_KEYSTORE_BASE64" ] && [ -n "$ROOTBOX_KEYSTORE_PASSWORD" ] && [ -n "$ROOTBOX_KEY_ALIAS" ] && [ -n "$ROOTBOX_KEY_PASSWORD" ]; then
+            KS_PATH="$RUNNER_TEMP/rootbox-release.p12"
+            umask 077
+            printf '%s' "$ROOTBOX_KEYSTORE_BASE64" | base64 -d > "$KS_PATH"
+            chmod 600 "$KS_PATH"
+            echo "keystore_path=$KS_PATH" >> "$GITHUB_OUTPUT"
+            echo "using_release_key=true" >> "$GITHUB_OUTPUT"
+            echo "Permanent release signing keystore configured."
+          elif [ -n "$ROOTBOX_KEYSTORE_BASE64$ROOTBOX_KEYSTORE_PASSWORD$ROOTBOX_KEY_ALIAS$ROOTBOX_KEY_PASSWORD" ] || [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "Official signing secrets are missing or incomplete." >&2
+            exit 1
+          else
+            echo "using_release_key=false" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets not configured; falling back to debug keystore."
+          fi
+
       - name: Build installable APK
+        env:
+          ROOTBOX_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          ROOTBOX_KEYSTORE_PASSWORD: ${{ steps.signing.outputs.using_release_key == 'true' && secrets.ROOTBOX_KEYSTORE_PASSWORD || '' }}
+          ROOTBOX_KEY_ALIAS: ${{ steps.signing.outputs.using_release_key == 'true' && secrets.ROOTBOX_KEY_ALIAS || '' }}
+          ROOTBOX_KEY_PASSWORD: ${{ steps.signing.outputs.using_release_key == 'true' && secrets.ROOTBOX_KEY_PASSWORD || '' }}
         run: gradle assembleRelease --stacktrace
 
       - name: Verify APK signature and package info
@@ -52,11 +82,18 @@ jobs:
           OUT_APK="RootBox-v${VERSION}.apk"
           cp app/build/outputs/apk/release/app-release.apk "$OUT_APK"
           BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
-          "$BUILD_TOOLS/apksigner" verify --verbose "$OUT_APK"
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$OUT_APK"
+          if [ "$GITHUB_REPOSITORY" = "Sylvie727/rootbox" ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            "$BUILD_TOOLS/apksigner" verify --print-certs "$OUT_APK" | grep -Fq 'Signer #1 certificate SHA-256 digest: f1948956749e53e3bc75b1cccd011a0aa4107a2a9da6f96247bb71e4746f3bca'
+          fi
           "$BUILD_TOOLS/aapt2" dump badging "$OUT_APK" | head -n 20
           echo "apk_name=$OUT_APK" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           sha256sum "$OUT_APK"
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/rootbox-release.p12"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -78,8 +115,9 @@ jobs:
             Install `${{ steps.apk.outputs.apk_name }}` on a rooted Android 8.0–16 device. Works with **any root method**: Magisk (including Alpha / Kitsune Mask), KernelSU, KernelSU Next / SukiSU / RKSU, APatch, SuperSU, LineageOS `su`, userdebug builds, or any custom `su` binary path.
 
             - **Offline-first & private**: Zero internet permission and zero broad storage permission (uses Android's document picker for scripts, hosts files, module ZIPs, logs, and backups).
+            - **FIXED in v2.1.1 — Pixel / GrapheneOS & Dark-Mode Boot Animations**: Fixed why custom boot animations fell back to stock on devices with `ro.boot.theme=1` (like Google Pixels / GrapheneOS). RootBox now detects `ro.boot.theme` and `ro.product.bootanim.file`, overlays **all** matching targets (including `bootanimation-dark.zip` and `bootanimation.zip`) simultaneously using zero-overhead hard links, normalizes `desc.txt` to strict AOSP spec (inline `#RRGGBB` on part lines, LF endings, trailing newline), explicitly sets module root permissions (`0755`) and preserves SELinux contexts, warns on APEX overrides, and verifies live overlay mounting after reboot.
             - **NEW in v2.1.0 — GIF & MP4 Boot Animations**: Import animated `.gif` and `.mp4` (plus `.webm`/`.mov`/`.mkv`) files straight from **Customization → Boot Anim** or the **Files** tab! Pure offline conversion with built-in GIF87a/89a LZW frame decoding, hardware/system video frame extraction, customizable canvas size (720p/1080p/Source), FPS, Fit/Crop Fill, Loop/Play Once, PNG/JPG frame format, duration cap, and automatic uncompressed `STORED` `bootanimation.zip` packing.
             - **NEW — Customization Tab (TypeRoot Merged)**: Full systemless font changer (`typeroot_font`, `.ttf`/`.otf` OpenType validation, live Specimen/Phone UI preview, Quick & Advanced slot modes, OEM font detection, backup/restore, flashable ZIP export), **Boot Animation Changer** (`rootbox_bootanim`, strict `bootanimation.zip`/`desc.txt` validation, automatic uncompressed `STORED` repacking, thumbnail preview, flashable ZIP export, restore stock), and **Display** controls (font scale, DPI, resolution, animation speed, forced rotation, dark mode).
             - **NEW — Root File Explorer**: Full root filesystem browser with hidden dotfiles toggle, breadcrumbs, quick bookmarks, search & sort, copy/cut/paste clipboard bar, create file/folder, rename, delete with critical-path guards, inline text editor, `chmod` octal + checkbox dialog, `chown`, SELinux/readlink/SHA-256 properties, remount RO/RW toggle, SAF import/export, and one-tap import of `.ttf`/`.otf` fonts or `bootanimation.zip` straight into Customization.
             - **R8-Minified Fast Release & Persistent `su` Shell**: Keeps everything that made v1.0.1 fast and smooth, including the Access Denied screen, custom/OEM/unknown ROM detection (with GrapheneOS `hardened_malloc` pill), Danger Level sorting, Hidden Settings & Spoofers, App Freezer, System Monitor & Logcat, and Module & Hosts Manager.
-            - **Upgrade Note**: CI builds use an ephemeral debug keystore. If Android reports a signature conflict when installing over v2.0.0, uninstall v2.0.0 first, then install `${{ steps.apk.outputs.apk_name }}`.
+            - **Permanent Release Signing**: Starting with v2.1.1, official RootBox releases are signed with a permanent RSA-4096 release key so future updates install cleanly in place without uninstalling. (If upgrading from v2.1.0 or earlier, uninstall that debug-signed build once, then install `${{ steps.apk.outputs.apk_name }}`.)

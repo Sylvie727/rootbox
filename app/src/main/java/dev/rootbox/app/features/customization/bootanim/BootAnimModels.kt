@@ -56,6 +56,13 @@ data class BootAnimEnvironmentState(
     val status: BootAnimModuleStatus = BootAnimModuleStatus.NOT_INSTALLED,
     val activeModule: ActiveBootAnimInfo? = null,
     val detectedTargetPath: String = "/product/media/bootanimation.zip",
+    val detectedTargetPaths: List<String> = emptyList(),
+    val activeThemeProp: String = "",
+    val apexOverridePath: String? = null,
+    val isOverlayMounted: Boolean? = null,
     val stockFileExists: Boolean = false,
     val isProbed: Boolean = false
-)
+) {
+    val effectiveTargets: List<String>
+        get() = detectedTargetPaths.ifEmpty { listOf(detectedTargetPath) }
+}

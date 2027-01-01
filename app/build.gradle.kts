@@ -12,10 +12,25 @@ android {
         applicationId = "dev.rootbox.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "2.1.0"
+        versionCode = 5
+        versionName = "2.1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        val ksPath = System.getenv("ROOTBOX_KEYSTORE_PATH")
+        val ksPass = System.getenv("ROOTBOX_KEYSTORE_PASSWORD")
+        val ksAlias = System.getenv("ROOTBOX_KEY_ALIAS")
+        val keyPass = System.getenv("ROOTBOX_KEY_PASSWORD") ?: ksPass
+        if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() && !ksAlias.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                keyAlias = ksAlias
+                keyPassword = keyPass
+            }
+        }
     }
 
     buildTypes {
@@ -23,9 +38,9 @@ android {
             isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
-            // Signed with the standard Android debug keystore for direct FOSS/sideload installs
-            // while retaining full release-mode ART & R8 optimizations.
-            signingConfig = signingConfigs.getByName("debug")
+            // Uses permanent release signing when ROOTBOX_KEYSTORE_* env vars are supplied
+            // (official CI releases). Falls back cleanly to debug signing for public forks.
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

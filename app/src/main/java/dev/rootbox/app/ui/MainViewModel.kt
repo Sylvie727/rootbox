@@ -1561,10 +1561,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun applyBootAnimSystemlessly(item: ImportedBootAnim) {
-        val target = _state.value.bootAnimEnv.detectedTargetPath
+        val targets = _state.value.bootAnimEnv.effectiveTargets
         viewModelScope.launch {
             _state.update { it.copy(busyActionLabel = "Installing ${item.displayName}…") }
-            val res = BootAnimModuleManager.installSystemlessly(getApplication(), _state.value.environment, item, target)
+            val res = BootAnimModuleManager.installSystemlessly(getApplication(), _state.value.environment, item, targets)
             _state.update { it.copy(busyActionLabel = null) }
             when (res) {
                 is CustomApplyResult.Success -> {
@@ -1578,13 +1578,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun exportBootAnimModuleZip(item: ImportedBootAnim, uri: Uri) {
-        val target = _state.value.bootAnimEnv.detectedTargetPath
+        val targets = _state.value.bootAnimEnv.effectiveTargets
         viewModelScope.launch {
             _state.update { it.copy(busyActionLabel = "Exporting boot animation ZIP…") }
             val outcome = withContext(Dispatchers.IO) {
                 runCatching {
                     getApplication<Application>().contentResolver.openOutputStream(uri, "w")?.use { out ->
-                        BootAnimModuleManager.writeModuleZip(out, item, target)
+                        BootAnimModuleManager.writeModuleZip(out, item, targets)
                     } ?: throw IllegalStateException("Could not open ZIP destination.")
                 }
             }

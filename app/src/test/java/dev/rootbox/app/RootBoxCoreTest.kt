@@ -9,6 +9,7 @@ import dev.rootbox.app.features.apps.AppParsers
 import dev.rootbox.app.features.apps.AppRiskLevel
 import dev.rootbox.app.features.customization.bootanim.BootAnimParseResult
 import dev.rootbox.app.features.customization.bootanim.BootAnimMediaConverter
+import dev.rootbox.app.features.customization.bootanim.BootAnimModuleManager
 import dev.rootbox.app.features.customization.bootanim.BootAnimParser
 import dev.rootbox.app.features.customization.bootanim.BootAnimSourceKind
 import dev.rootbox.app.features.customization.bootanim.GifFrameDecoder
@@ -486,15 +487,53 @@ class RootBoxCoreTest {
 
         // desc.txt & entry naming
         val descLoop = BootAnimMediaConverter.buildDescTxt(720, 1280, 24, loopForever = true)
-        assertEquals("720 1280 24\n#000000\np 0 0 part0\n", descLoop)
+        assertEquals("720 1280 24\np 0 0 part0 #000000\n", descLoop)
         val descOnce = BootAnimMediaConverter.buildDescTxt(720, 1280, 30, loopForever = false)
-        assertEquals("720 1280 30\n#000000\np 1 0 part0\n", descOnce)
+        assertEquals("720 1280 30\np 1 0 part0 #000000\n", descOnce)
         assertEquals("part0/0007.jpg", BootAnimMediaConverter.formatFrameEntryName(7, useJpeg = true))
         assertEquals("part0/0042.png", BootAnimMediaConverter.formatFrameEntryName(42, useJpeg = false))
 
         // Variable-delay timeline resampling (100ms, 300ms -> 400ms at 10fps = 4 frames: 0, 1, 1, 1)
         val timeline = BootAnimMediaConverter.buildUniformTimeline(listOf(100, 300), targetFps = 10, maxOutputFrames = 50)
         assertEquals(listOf(0, 1, 1, 1), timeline)
+    }
+
+    @Test
+    fun bootAnimNormalizesDescTxtAndResolvesDarkModeTargets() {
+        // CRLF + standalone #RRGGBB + missing trailing newline -> AOSP-compliant LF with inline color & trailing '\n'
+        val normalized = BootAnimParser.normalizeDescTxt("1080 2400 30\r\n#112233\r\np 0 0 part0")
+        assertEquals("1080 2400 30\np 0 0 part0 #112233\n", normalized)
+        val parsedInline = BootAnimParser.parseDescTxt(normalized)
+        assertTrue(parsedInline.isSuccess)
+        assertEquals("#112233", parsedInline.getOrThrow().second)
+
+        // Pixel / GrapheneOS with ro.boot.theme=1 overlays bootanimation-dark.zip AND bootanimation.zip
+        val pixelTargets = BootAnimModuleManager.resolveTargetPaths(
+            foundTargets = listOf("/product/media/bootanimation.zip", "/product/media/bootanimation-dark.zip"),
+            bootTheme = "1",
+            productBootAnimProp = ""
+        )
+        assertEquals(
+            listOf("/product/media/bootanimation-dark.zip", "/product/media/bootanimation.zip"),
+            pixelTargets
+        )
+
+        // Custom ro.product.bootanim.file is placed first and unsafe prop values are rejected
+        val customPropTargets = BootAnimModuleManager.resolveTargetPaths(
+            foundTargets = listOf("/product/media/bootanimation.zip"),
+            bootTheme = "0",
+            productBootAnimProp = "bootanimation-carrier.zip"
+        )
+        assertEquals("/product/media/bootanimation-carrier.zip", customPropTargets.first())
+        assertTrue(customPropTargets.contains("/product/media/bootanimation-dark.zip"))
+        assertTrue(customPropTargets.contains("/product/media/bootanimation.zip"))
+
+        val unsafePropTargets = BootAnimModuleManager.resolveTargetPaths(
+            foundTargets = listOf("/system/media/bootanimation.zip"),
+            bootTheme = "0",
+            productBootAnimProp = "../evil.zip"
+        )
+        assertEquals(listOf("/system/media/bootanimation.zip"), unsafePropTargets)
     }
 
     @Test

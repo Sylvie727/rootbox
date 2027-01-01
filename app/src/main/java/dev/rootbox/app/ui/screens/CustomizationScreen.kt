@@ -476,7 +476,37 @@ private fun BootAnimSubScreen(
 
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         StatusPill(state.bootAnimEnv.status.label, MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.primary)
-                        StatusPill("Target: ${state.bootAnimEnv.detectedTargetPath}", MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.onSurface)
+                        StatusPill("Targets: ${state.bootAnimEnv.effectiveTargets.size}", MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.onSurface)
+                        if (state.bootAnimEnv.activeThemeProp.isNotBlank()) {
+                            StatusPill(state.bootAnimEnv.activeThemeProp, MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.primary)
+                        }
+                        when (state.bootAnimEnv.isOverlayMounted) {
+                            true -> StatusPill("Overlay verified", MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.primary)
+                            false -> StatusPill("Overlay not active", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
+                            null -> Unit
+                        }
+                    }
+
+                    if (state.bootAnimEnv.effectiveTargets.isNotEmpty()) {
+                        Text(
+                            text = "Overlay paths: ${state.bootAnimEnv.effectiveTargets.joinToString(", ")}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    state.bootAnimEnv.apexOverridePath?.let { apex ->
+                        Text(
+                            text = "Warning: APEX boot animation detected ($apex). APEX takes priority over /product and /system overlays.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    if (state.bootAnimEnv.isOverlayMounted == false) {
+                        Text(
+                            text = "Module is installed, but the live file still differs after reboot. Check that your root manager has module mounting enabled (e.g. Magisk Magic Mount / KSU or APatch mount metamodule).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
                     }
 
                     state.bootAnimEnv.activeModule?.let { info ->
@@ -514,7 +544,7 @@ private fun BootAnimSubScreen(
             item {
                 BootAnimPreviewCard(
                     item = item,
-                    targetPath = state.bootAnimEnv.detectedTargetPath,
+                    targetSummary = state.bootAnimEnv.effectiveTargets.joinToString(", "),
                     onApply = { viewModel.applyBootAnimSystemlessly(item) },
                     onExportZip = { exportZipLauncher.launch("RootBox-BootAnim-Module.zip") }
                 )
@@ -694,7 +724,7 @@ private fun BootAnimConvertDialog(
 @Composable
 private fun BootAnimPreviewCard(
     item: ImportedBootAnim,
-    targetPath: String,
+    targetSummary: String,
     onApply: () -> Unit,
     onExportZip: () -> Unit
 ) {
@@ -744,7 +774,7 @@ private fun BootAnimPreviewCard(
                 )
             }
             Text(
-                text = "Will overlay $targetPath • ${item.metadata.parts.size} part(s) • ~${String.format(Locale.US, "%.1fs", item.metadata.durationEstimateSec)}",
+                text = "Will overlay $targetSummary • ${item.metadata.parts.size} part(s) • ~${String.format(Locale.US, "%.1fs", item.metadata.durationEstimateSec)}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

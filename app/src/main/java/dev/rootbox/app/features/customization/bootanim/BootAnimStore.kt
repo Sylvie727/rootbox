@@ -144,10 +144,11 @@ class BootAnimStore(private val context: Context) {
         val targetZip = File(libraryDir, "$id.zip")
         var repacked = false
 
-        if (valid.metadata.isStoredUncompressed) {
+        if (valid.metadata.isStoredUncompressed && !valid.needsDescNormalization) {
             tempFile.copyTo(targetZip, overwrite = true)
         } else {
             // Android's native bootanimation binary requires STORED (uncompressed) entries.
+            // Also normalizes desc.txt (LF line endings, trailing newline, inline #RRGGBB).
             repackAsStored(tempFile, targetZip)
             repacked = true
         }
@@ -196,9 +197,15 @@ class BootAnimStore(private val context: Context) {
                 while (entries.hasMoreElements()) {
                     val entry = entries.nextElement()
                     if (entry.isDirectory || !BootAnimParser.isSafeZipEntryPath(entry.name)) continue
-                    val data = src.getInputStream(entry).use { it.readBytes() }
+                    val rawBytes = src.getInputStream(entry).use { it.readBytes() }
+                    val entryName = entry.name.trimStart('/')
+                    val data = if (entryName.equals("desc.txt", ignoreCase = true)) {
+                        BootAnimParser.normalizeDescTxt(rawBytes.toString(Charsets.UTF_8)).toByteArray(Charsets.UTF_8)
+                    } else {
+                        rawBytes
+                    }
                     val crc = CRC32().apply { update(data) }
-                    val stored = ZipEntry(entry.name.trimStart('/')).apply {
+                    val stored = ZipEntry(entryName).apply {
                         method = ZipEntry.STORED
                         size = data.size.toLong()
                         compressedSize = data.size.toLong()
