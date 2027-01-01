@@ -2,14 +2,31 @@
 
 [![Latest Release](https://img.shields.io/github/v/release/Sylvie727/rootbox?label=release)](https://github.com/Sylvie727/rootbox/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Android 8.0–16](https://img.shields.io/badge/Android-8.0%E2%80%9316%20(API%2026%E2%80%9335)-3DDC84.svg)](https://github.com/Sylvie727/rootbox/releases/latest)
+[![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B%20(tested%20on%2017)-3DDC84.svg)](https://github.com/Sylvie727/rootbox/releases/latest)
 [![Offline-First](https://img.shields.io/badge/network-zero%20INTERNET%20perm-success.svg)](#privacy--safety)
 
 An all-in-one, offline-first, **100% FOSS/FLOSS** rooted Android toolbox built with Kotlin, Jetpack Compose, and Material 3 — because you should have full access to your own device. Zero trackers, zero ads, zero proprietary SDKs, zero internet permission, and permanently signed so updates install cleanly in place.
 
 ## Screenshots
 
-*Clean screenshots (captured with ColorBlendr disabled) will be added here shortly.*
+<p align="center">
+  <table>
+    <tr>
+      <td align="center"><img src="docs/screenshots/01-home.png" alt="Home dashboard with Magisk 31.1 on GrapheneOS Pixel 7" width="210" /><br /><sub><b>Home</b> — Root diagnostics & vitals</sub></td>
+      <td align="center"><img src="docs/screenshots/02-monitor-hardware.png" alt="Monitor hardware tab with CPU usage, governor, and per-core clocks" width="210" /><br /><sub><b>Monitor</b> — CPU, governor & clocks</sub></td>
+      <td align="center"><img src="docs/screenshots/03-monitor-logs.png" alt="Monitor logcat and dmesg viewer" width="210" /><br /><sub><b>Monitor</b> — Logcat & dmesg</sub></td>
+      <td align="center"><img src="docs/screenshots/04-files-explorer.png" alt="Root File Explorer" width="210" /><br /><sub><b>Files</b> — Root File Explorer</sub></td>
+    </tr>
+    <tr>
+      <td align="center"><img src="docs/screenshots/05-custom-fonts.png" alt="Custom Fonts tab with TypeRoot merged and Specimen preview" width="210" /><br /><sub><b>Custom</b> — Fonts (TypeRoot merged)</sub></td>
+      <td align="center"><img src="docs/screenshots/06-tweaks-scripts.png" alt="Tools Tweaks Scripts tab" width="210" /><br /><sub><b>Tweaks</b> — Script Runner</sub></td>
+      <td align="center"><img src="docs/screenshots/07-tweaks-hidden-spoof.png" alt="Tools Tweaks Hidden and Spoof tab with Danger filtering and Force Rotate" width="210" /><br /><sub><b>Tweaks</b> — Hidden & Spoof</sub></td>
+      <td align="center"><img src="docs/screenshots/08-tweaks-tables-flags.png" alt="Tools Tweaks Tables and Flags editor" width="210" /><br /><sub><b>Tweaks</b> — Tables & Flags</sub></td>
+    </tr>
+  </table>
+</p>
+
+*Captured on a rooted Google Pixel 7 running GrapheneOS (Android 17 / SDK 37) with Magisk 31.1 and ColorBlendr off.*
 
 ## Works with any root method
 
@@ -60,7 +77,7 @@ Organized into five focused tabs in a lightweight, R8-minified APK (~1.6 MB):
 ## Install & Updates
 
 - **Latest Release:** [RootBox Releases](https://github.com/Sylvie727/rootbox/releases/latest)
-- **Direct APK (v2.1.2):** [RootBox-v2.1.2.apk](https://github.com/Sylvie727/rootbox/releases/download/v2.1.2/RootBox-v2.1.2.apk) *(Android 8.0–16, API 26–35)*
+- **Direct APK (v2.1.2):** [RootBox-v2.1.2.apk](https://github.com/Sylvie727/rootbox/releases/download/v2.1.2/RootBox-v2.1.2.apk) *(Android 8.0+, API 26 min / 35 target, tested on Android 17)*
 - **Track updates with Obtainium:** [Add RootBox to Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22dev.rootbox.app%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2FSylvie727%2Frootbox%22%2C%22author%22%3A%22Sylvie727%22%2C%22name%22%3A%22RootBox%22%7D)
 - **Universal Installer (Updates tab):** Paste `https://github.com/Sylvie727/rootbox` (or `https://github.com/Sylvie727/rootbox/releases`) into Universal Installer's **Updates** tab to check for and install future releases.
 
