@@ -223,13 +223,27 @@ class RootBoxCoreTest {
         val filteredThermals = MonitorParsers.parseThermalZones(
             listOf(
                 "battery_cycle|97",
+                "usbc_therm_adc|96",
+                "usbc-therm-adc|96",
+                "usb_pwr_therm_adc2|95",
+                "soc_therm_raw|94",
+                "batt_temp_mv|93",
+                "usb_therm_uv|92",
+                "chg_therm_ma|91",
+                "chg_therm_ua|90",
+                "therm_ohm|89",
                 "charge_counter|450",
                 "bcl_voltage|41",
                 "bcl_current|85",
+                "bcl_vbat|42",
                 "battery_capacity|64",
                 "battery_soc|72",
                 "BIG|58400",
+                "MID|48200",
+                "LITTLE|44100",
+                "soc_therm|42000",
                 "usb_pwr_therm|36500",
+                "usb_pwr_therm2|35200",
                 "battery|318",
                 "skin-therm|34",
                 "zero|0",
@@ -238,13 +252,15 @@ class RootBoxCoreTest {
             ).joinToString("\n")
         )
         assertEquals(
-            listOf("BIG", "usb_pwr_therm", "skin-therm", "battery"),
+            listOf("BIG", "MID", "LITTLE", "soc_therm", "usb_pwr_therm", "usb_pwr_therm2", "skin-therm", "battery"),
             filteredThermals.map { it.name }
         )
         assertEquals(58.4f, filteredThermals[0].tempCelsius, 0.1f)
-        assertEquals(36.5f, filteredThermals[1].tempCelsius, 0.1f)
-        assertEquals(34.0f, filteredThermals[2].tempCelsius, 0.1f)
-        assertEquals(31.8f, filteredThermals[3].tempCelsius, 0.1f)
+        assertEquals(42.0f, filteredThermals[3].tempCelsius, 0.1f)
+        assertEquals(36.5f, filteredThermals[4].tempCelsius, 0.1f)
+        assertEquals(35.2f, filteredThermals[5].tempCelsius, 0.1f)
+        assertEquals(34.0f, filteredThermals[6].tempCelsius, 0.1f)
+        assertEquals(31.8f, filteredThermals[7].tempCelsius, 0.1f)
 
         val bat = MonitorParsers.parseBatteryDump("level: 78\ntemperature: 315\nstatus: 2\nhealth: 2\nvoltage: 4100\n")
         assertEquals(78, bat.levelPercent)
