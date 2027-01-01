@@ -54,6 +54,7 @@ enum class RootBoxTab(val label: String) {
 data class RootBoxUiState(
     val selectedTab: RootBoxTab = RootBoxTab.HOME,
     val isRefreshingRoot: Boolean = false,
+    val hasCompletedInitialProbe: Boolean = false,
     val environment: RootEnvironment = RootEnvironment(),
     val suConfig: SuConfig = SuConfig(),
     val pendingReboot: Boolean = false,
@@ -159,7 +160,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _state.update { it.copy(isRefreshingRoot = true) }
             val env = RootShell.detectEnvironment()
-            _state.update { it.copy(environment = env, isRefreshingRoot = false) }
+            _state.update {
+                it.copy(
+                    environment = env,
+                    isRefreshingRoot = false,
+                    hasCompletedInitialProbe = true
+                )
+            }
             if (env.hasRoot) {
                 refreshMonitorSnapshot()
                 refreshTweaks()

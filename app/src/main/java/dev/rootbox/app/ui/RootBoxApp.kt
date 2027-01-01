@@ -1,5 +1,7 @@
 package dev.rootbox.app.ui
 
+import android.app.Activity
+import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,6 +53,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -59,6 +62,7 @@ import dev.rootbox.app.core.SuConfig
 import dev.rootbox.app.core.SuInvocationMode
 import dev.rootbox.app.ui.components.ConfirmActionDialog
 import dev.rootbox.app.ui.components.StatusPill
+import dev.rootbox.app.ui.screens.AccessDeniedScreen
 import dev.rootbox.app.ui.screens.AppsScreen
 import dev.rootbox.app.ui.screens.DashboardScreen
 import dev.rootbox.app.ui.screens.ModulesScreen
@@ -70,10 +74,23 @@ import dev.rootbox.app.ui.screens.ScriptsScreen
 fun RootBoxApp(viewModel: MainViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
 
     var showSuConfigDialog by remember { mutableStateOf(false) }
     var showPowerDialog by remember { mutableStateOf(false) }
     var pendingPowerAction by remember { mutableStateOf<PowerAction?>(null) }
+
+    val isRootMissing = state.hasCompletedInitialProbe && !state.environment.hasRoot
+
+    val restartApp: () -> Unit = {
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+        if (launchIntent != null) {
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            context.startActivity(launchIntent)
+        }
+        (context as? Activity)?.finishAffinity()
+        Runtime.getRuntime().exit(0)
+    }
 
     LaunchedEffect(state.snackbarMessage) {
         val msg = state.snackbarMessage ?: return@LaunchedEffect
@@ -120,21 +137,23 @@ fun RootBoxApp(viewModel: MainViewModel) {
             )
         },
         bottomBar = {
-            NavigationBar {
-                RootBoxTab.entries.forEach { tab ->
-                    val icon = when (tab) {
-                        RootBoxTab.HOME -> Icons.Rounded.Dashboard
-                        RootBoxTab.MONITOR -> Icons.Rounded.MonitorHeart
-                        RootBoxTab.TOOLS -> Icons.Rounded.Build
-                        RootBoxTab.APPS -> Icons.Rounded.Apps
-                        RootBoxTab.MODULES -> Icons.Rounded.Extension
+            if (state.environment.hasRoot) {
+                NavigationBar {
+                    RootBoxTab.entries.forEach { tab ->
+                        val icon = when (tab) {
+                            RootBoxTab.HOME -> Icons.Rounded.Dashboard
+                            RootBoxTab.MONITOR -> Icons.Rounded.MonitorHeart
+                            RootBoxTab.TOOLS -> Icons.Rounded.Build
+                            RootBoxTab.APPS -> Icons.Rounded.Apps
+                            RootBoxTab.MODULES -> Icons.Rounded.Extension
+                        }
+                        NavigationBarItem(
+                            selected = state.selectedTab == tab,
+                            onClick = { viewModel.selectTab(tab) },
+                            icon = { Icon(icon, contentDescription = tab.label) },
+                            label = { Text(tab.label, maxLines = 1) }
+                        )
                     }
-                    NavigationBarItem(
-                        selected = state.selectedTab == tab,
-                        onClick = { viewModel.selectTab(tab) },
-                        icon = { Icon(icon, contentDescription = tab.label) },
-                        label = { Text(tab.label, maxLines = 1) }
-                    )
                 }
             }
         }
@@ -189,18 +208,44 @@ fun RootBoxApp(viewModel: MainViewModel) {
             }
 
             Box(modifier = Modifier.weight(1f)) {
-                when (state.selectedTab) {
-                    RootBoxTab.HOME -> DashboardScreen(
-                        state = state,
-                        viewModel = viewModel,
-                        onOpenSuConfig = { showSuConfigDialog = true },
-                        onOpenPowerMenu = { showPowerDialog = true },
-                        onJumpToTab = { viewModel.selectTab(it) }
-                    )
-                    RootBoxTab.MONITOR -> MonitorScreen(state = state, viewModel = viewModel)
-                    RootBoxTab.TOOLS -> ScriptsScreen(state = state, viewModel = viewModel)
-                    RootBoxTab.APPS -> AppsScreen(state = state, viewModel = viewModel)
-                    RootBoxTab.MODULES -> ModulesScreen(state = state, viewModel = viewModel)
+                when {
+                    !state.hasCompletedInitialProbe -> {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            CircularProgressIndicator()
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Text(
+                                text = "Checking root access…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    isRootMissing -> {
+                        AccessDeniedScreen(
+                            diagnosticMessage = state.environment.diagnosticMessage,
+                            isChecking = state.isRefreshingRoot,
+                            onRestartApp = restartApp,
+                            onRetryProbe = { viewModel.refreshEnvironment() },
+                            onOpenSuConfig = { showSuConfigDialog = true }
+                        )
+                    }
+                    else -> when (state.selectedTab) {
+                        RootBoxTab.HOME -> DashboardScreen(
+                            state = state,
+                            viewModel = viewModel,
+                            onOpenSuConfig = { showSuConfigDialog = true },
+                            onOpenPowerMenu = { showPowerDialog = true },
+                            onJumpToTab = { viewModel.selectTab(it) }
+                        )
+                        RootBoxTab.MONITOR -> MonitorScreen(state = state, viewModel = viewModel)
+                        RootBoxTab.TOOLS -> ScriptsScreen(state = state, viewModel = viewModel)
+                        RootBoxTab.APPS -> AppsScreen(state = state, viewModel = viewModel)
+                        RootBoxTab.MODULES -> ModulesScreen(state = state, viewModel = viewModel)
+                    }
                 }
             }
         }
