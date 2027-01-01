@@ -53,6 +53,7 @@ object MonitorParsers {
             val parts = line.split("|")
             if (parts.size < 2) return@forEach
             val name = parts[0].trim().ifBlank { "Sensor" }
+            if (!isTemperatureZoneName(name)) return@forEach
             val rawNum = parts[1].trim().toFloatOrNull() ?: return@forEach
             val celsius = when {
                 rawNum >= 1000f -> rawNum / 1000f
@@ -64,6 +65,23 @@ object MonitorParsers {
             }
         }
         return zones.sortedByDescending { it.tempCelsius }
+    }
+
+    private val NON_TEMP_THERMAL_ZONE_REGEX = Regex(
+        "(?:^|[_\\-.])(cycle|cycles|count|counter|voltage|volt|curr|current|capacity|percent|pct|status|health|present|online|flag|mode|state)(?:$|[_\\-.]|[0-9])|(?:battery|batt)[_\\-.]soc(?:$|[_\\-.]|[0-9])",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Rejects non-temperature sysfs pseudo-zones exposed under /sys/class/thermal/thermal_zone*
+     * (for example Pixel/Tensor's `battery_cycle` charge cycle counter) while preserving real
+     * thermistors such as `battery`, `soc_therm`, `usb_pwr_therm`, `BIG`, `MID`, `LITTLE`, and `skin`.
+     */
+    internal fun isTemperatureZoneName(name: String): Boolean {
+        val normalized = name.trim().lowercase()
+        if (normalized.isEmpty()) return false
+        if (normalized.contains("therm") || normalized.contains("temp")) return true
+        return !NON_TEMP_THERMAL_ZONE_REGEX.containsMatchIn(normalized)
     }
 
     fun parseCores(raw: String, availableGovernorsOut: MutableList<String>? = null): List<CoreInfo> {
