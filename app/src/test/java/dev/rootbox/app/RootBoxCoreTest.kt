@@ -233,7 +233,8 @@ class RootBoxCoreTest {
                 "battery|318",
                 "skin-therm|34",
                 "zero|0",
-                "too_hot|999"
+                "too_hot|150",
+                "too_hot_milli|150000"
             ).joinToString("\n")
         )
         assertEquals(
