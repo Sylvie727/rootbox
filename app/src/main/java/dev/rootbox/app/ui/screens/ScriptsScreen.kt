@@ -304,7 +304,10 @@ fun ScriptsScreen(
                                 }
                             )
                         }
-                        items(state.scriptHistory.take(10)) { rec ->
+                        items(
+                            items = state.scriptHistory.take(10),
+                            key = { "${it.timestampMs}:${it.scriptName}:${it.exitCode}" }
+                        ) { rec ->
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),

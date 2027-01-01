@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -52,6 +53,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import dev.rootbox.app.features.monitor.LogLevel
 import dev.rootbox.app.features.monitor.LogSource
 import dev.rootbox.app.ui.MainViewModel
@@ -70,6 +74,7 @@ fun MonitorScreen(
 ) {
     var subTab by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     val exportLogsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain")
@@ -78,11 +83,14 @@ fun MonitorScreen(
     }
 
     // Auto-refresh hardware stats only while viewing the Hardware sub-tab
-    LaunchedEffect(subTab, state.monitorRefreshIntervalSec, state.environment.hasRoot) {
+    // and automatically pause when the app moves to the background.
+    LaunchedEffect(subTab, state.monitorRefreshIntervalSec, state.environment.hasRoot, lifecycleOwner) {
         if (!state.environment.hasRoot || subTab != 0 || state.monitorRefreshIntervalSec <= 0) return@LaunchedEffect
-        while (true) {
-            viewModel.refreshMonitorSnapshot()
-            delay(state.monitorRefreshIntervalSec * 1000L)
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                viewModel.refreshMonitorSnapshot()
+                delay(state.monitorRefreshIntervalSec * 1000L)
+            }
         }
     }
 
@@ -329,9 +337,10 @@ fun MonitorScreen(
         } else {
             // Logcat & dmesg sub-tab
             val filteredLogs = remember(state.logs, state.logMinLevel, state.logSearch) {
+                val q = state.logSearch.trim().lowercase()
                 state.logs.filter { entry ->
                     entry.level.priority >= state.logMinLevel.priority &&
-                        (state.logSearch.isBlank() || entry.raw.contains(state.logSearch, ignoreCase = true))
+                        (q.isEmpty() || entry.raw.contains(q, ignoreCase = true))
                 }
             }
 
@@ -400,7 +409,10 @@ fun MonitorScreen(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    items(filteredLogs) { entry ->
+                    itemsIndexed(
+                        items = filteredLogs,
+                        key = { idx, entry -> "${idx}:${entry.timestamp}:${entry.tag}:${entry.message.hashCode()}" }
+                    ) { _, entry ->
                         val badgeColor = when (entry.level) {
                             LogLevel.ERROR, LogLevel.FATAL -> Color(0xFFC62828)
                             LogLevel.WARN -> Color(0xFFB45309)

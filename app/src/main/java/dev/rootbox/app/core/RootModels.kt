@@ -64,6 +64,41 @@ data class RootCapabilities(
     val selinuxMode: String = "Unknown"
 )
 
+enum class RomFamily(val displayName: String, val isCustom: Boolean) {
+    GRAPHENEOS("GrapheneOS", true),
+    CALYXOS("CalyxOS", true),
+    LINEAGEOS("LineageOS", true),
+    CYANOGENMOD("CyanogenMod", true),
+    RESURRECTION_REMIX("Resurrection Remix", true),
+    CRDROID("crDroid", true),
+    EVOLUTION_X("Evolution X", true),
+    DERPFEST("DerpFest", true),
+    PIXEL_OS("PixelOS", true),
+    PIXEL_EXPERIENCE("Pixel Experience", true),
+    PARANOID_ANDROID("Paranoid Android", true),
+    E_OS("/e/OS", true),
+    DIVESTOS("DivestOS", true),
+    ARROWOS("ArrowOS", true),
+    RISINGOS("RisingOS", true),
+    MATRIXX("Project Matrixx", true),
+    AOSP_CUSTOM("Custom ROM", true),
+    AOSP("AOSP", false),
+    STOCK_PIXEL("Stock Pixel Android", false),
+    ONEUI("Samsung Android (One UI)", false),
+    HUAWEI("Huawei (EMUI / HarmonyOS)", false),
+    META_HORIZON_OS("Meta Horizon OS", false),
+    OXYGENOS("OxygenOS / ColorOS", false),
+    HYPEROS("HyperOS / MIUI", false),
+    UNKNOWN("Unknown", false)
+}
+
+data class RomInfo(
+    val family: RomFamily = RomFamily.UNKNOWN,
+    val name: String = "Unknown",
+    val version: String = "",
+    val isHardenedMalloc: Boolean = false
+)
+
 data class RootEnvironment(
     val hasRoot: Boolean = false,
     val manager: RootManager = RootManager.NONE,
@@ -78,6 +113,7 @@ data class RootEnvironment(
     val buildFingerprint: String = "",
     val uptimeLabel: String = "",
     val capabilities: RootCapabilities = RootCapabilities(),
+    val rom: RomInfo = RomInfo(),
     val diagnosticMessage: String = ""
 )
 

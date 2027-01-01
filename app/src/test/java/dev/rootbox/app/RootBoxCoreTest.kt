@@ -3,6 +3,7 @@ package dev.rootbox.app
 import dev.rootbox.app.core.ModuleInstallBackend
 import dev.rootbox.app.core.RootDetector
 import dev.rootbox.app.core.RootManager
+import dev.rootbox.app.core.RomFamily
 import dev.rootbox.app.core.ShellEscape
 import dev.rootbox.app.features.apps.AppParsers
 import dev.rootbox.app.features.apps.AppRiskLevel
@@ -64,6 +65,100 @@ class RootBoxCoreTest {
 
         val generic = RootDetector.ProbeOutput()
         assertEquals(RootManager.GENERIC_SU, RootDetector.classifyManager(generic).first)
+    }
+
+    @Test
+    fun rootDetectorClassifiesCustomAndStockRoms() {
+        val graphene = RootDetector.classifyRom(
+            RootDetector.RomProbeInput(
+                manufacturer = "Google",
+                model = "Pixel 9",
+                displayId = "2026121500",
+                incremental = "2026121500",
+                hasGrapheneosMarker = true,
+                hasHardenedMalloc = true
+            )
+        )
+        assertEquals(RomFamily.GRAPHENEOS, graphene.family)
+        assertEquals("GrapheneOS", graphene.name)
+        assertEquals("2026121500", graphene.version)
+        assertTrue(graphene.isHardenedMalloc)
+
+        val grapheneHardened = RootDetector.classifyRom(
+            RootDetector.RomProbeInput(
+                manufacturer = "Google",
+                model = "Pixel 8",
+                incremental = "2026110200",
+                hasHardenedMalloc = true
+            )
+        )
+        assertEquals(RomFamily.GRAPHENEOS, grapheneHardened.family)
+
+        val derp = RootDetector.classifyRom(
+            RootDetector.RomProbeInput(props = mapOf("ro.derpfest.version" to "15-Community-202601"))
+        )
+        assertEquals(RomFamily.DERPFEST, derp.family)
+
+        val cr = RootDetector.classifyRom(
+            RootDetector.RomProbeInput(props = mapOf("ro.crdroid.display.version" to "11.2"))
+        )
+        assertEquals(RomFamily.CRDROID, cr.family)
+
+        val evo = RootDetector.classifyRom(
+            RootDetector.RomProbeInput(props = mapOf("ro.evolution.build.version" to "10.3"))
+        )
+        assertEquals(RomFamily.EVOLUTION_X, evo.family)
+
+        val rr = RootDetector.classifyRom(
+            RootDetector.RomProbeInput(props = mapOf("ro.rr.version" to "RR-Q-v8.7.3"))
+        )
+        assertEquals(RomFamily.RESURRECTION_REMIX, rr.family)
+
+        val lineage = RootDetector.classifyRom(
+            RootDetector.RomProbeInput(props = mapOf("ro.lineage.version" to "22.1-20260101-NIGHTLY"))
+        )
+        assertEquals(RomFamily.LINEAGEOS, lineage.family)
+
+        val cm = RootDetector.classifyRom(
+            RootDetector.RomProbeInput(props = mapOf("ro.cm.version" to "13.0-20161220-SNAPSHOT"))
+        )
+        assertEquals(RomFamily.CYANOGENMOD, cm.family)
+
+        val oneUi = RootDetector.classifyRom(
+            RootDetector.RomProbeInput(manufacturer = "samsung", props = mapOf("ro.build.version.oneui" to "70000"))
+        )
+        assertEquals(RomFamily.ONEUI, oneUi.family)
+        assertFalse(oneUi.family.isCustom)
+
+        val huawei = RootDetector.classifyRom(
+            RootDetector.RomProbeInput(manufacturer = "HUAWEI", props = mapOf("ro.build.version.emui" to "EmotionUI_13.0.0"))
+        )
+        assertEquals(RomFamily.HUAWEI, huawei.family)
+        assertFalse(huawei.family.isCustom)
+
+        val meta = RootDetector.classifyRom(
+            RootDetector.RomProbeInput(manufacturer = "Oculus", model = "Quest 3", props = mapOf("ro.vros.version" to "v74"))
+        )
+        assertEquals(RomFamily.META_HORIZON_OS, meta.family)
+        assertEquals("Meta Horizon OS", meta.name)
+
+        val aosp = RootDetector.classifyRom(
+            RootDetector.RomProbeInput(flavor = "aosp_arm64-userdebug", buildTags = "test-keys", displayId = "AP4A.250105.002")
+        )
+        assertEquals(RomFamily.AOSP, aosp.family)
+        assertEquals("AOSP", aosp.name)
+
+        val pixel = RootDetector.classifyRom(
+            RootDetector.RomProbeInput(manufacturer = "Google", model = "Pixel 9 Pro", displayId = "AP4A.250105.002")
+        )
+        assertEquals(RomFamily.STOCK_PIXEL, pixel.family)
+        assertFalse(pixel.family.isCustom)
+
+        val unknown = RootDetector.classifyRom(
+            RootDetector.RomProbeInput(manufacturer = "Generic", model = "MysteryPhone", displayId = "BUILD_123")
+        )
+        assertEquals(RomFamily.UNKNOWN, unknown.family)
+        assertEquals("Unknown", unknown.name)
     }
 
     @Test

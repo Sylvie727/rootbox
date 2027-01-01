@@ -4,10 +4,155 @@ import dev.rootbox.app.core.RootDetector
 import dev.rootbox.app.core.RootShell
 import dev.rootbox.app.core.ShellEscape
 import dev.rootbox.app.core.ShellResult
+import dev.rootbox.app.features.scripts.SystemTweakState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+data class TweaksBundle(
+    val displayState: SystemTweakState,
+    val universalState: UniversalSettingsState,
+    val hiddenValuesMap: Map<String, String>
+)
+
 class UniversalTweaksRepository {
+    @Volatile
+    private var cachedBatteryHelp: String? = null
+
+    @Volatile
+    private var cachedThermalHelp: String? = null
+
+    fun clearCapabilityCache() {
+        cachedBatteryHelp = null
+        cachedThermalHelp = null
+    }
+
+    /**
+     * Fetches display tweaks, universal switches, spoof status, and full settings maps in a
+     * single root shell round-trip instead of 3 separate `su` calls and ~20 `settings get` calls.
+     */
+    suspend fun loadTweaksBundle(): TweaksBundle = withContext(Dispatchers.IO) {
+        val needBatHelp = cachedBatteryHelp == null
+        val needThHelp = cachedThermalHelp == null
+        val script = buildString {
+            appendLine("echo \"<<<GLOBAL>>>\"")
+            appendLine("settings list global 2>/dev/null || true")
+            appendLine("echo \"<<<SYSTEM>>>\"")
+            appendLine("settings list system 2>/dev/null || true")
+            appendLine("echo \"<<<SECURE>>>\"")
+            appendLine("settings list secure 2>/dev/null || true")
+            appendLine("echo \"<<<DENSITY>>>\"")
+            appendLine("wm density 2>/dev/null || true")
+            appendLine("echo \"<<<SIZE>>>\"")
+            appendLine("wm size 2>/dev/null || true")
+            appendLine("echo \"<<<ADB_PORT>>>\"")
+            appendLine("getprop service.adb.tcp.port 2>/dev/null || true")
+            appendLine("echo \"<<<WIFI_IP>>>\"")
+            appendLine("ip -4 addr show wlan0 2>/dev/null | grep -oE 'inet [0-9.]+' | head -n 1 | cut -d' ' -f2")
+            appendLine("echo \"<<<SELINUX>>>\"")
+            appendLine("getenforce 2>/dev/null || true")
+            appendLine("echo \"<<<BAT_DUMP>>>\"")
+            appendLine("dumpsys battery 2>/dev/null || true")
+            if (needBatHelp) {
+                appendLine("echo \"<<<BAT_HELP>>>\"")
+                appendLine("cmd battery help 2>&1 || true")
+            }
+            if (needThHelp) {
+                appendLine("echo \"<<<TH_HELP>>>\"")
+                appendLine("cmd thermalservice help 2>&1 || true")
+            }
+            appendLine("echo \"<<<TH_DUMP>>>\"")
+            appendLine("dumpsys thermalservice 2>/dev/null | head -n 45 || true")
+        }
+
+        val sections = RootDetector.parseKeyValueSections(RootShell.run(script, timeoutSeconds = 12).stdout)
+        if (needBatHelp) cachedBatteryHelp = sections["BAT_HELP"].orEmpty()
+        if (needThHelp) cachedThermalHelp = sections["TH_HELP"].orEmpty()
+
+        val map = HashMap<String, String>(512)
+        fun ingest(ns: String, raw: String) {
+            raw.lineSequence().forEach { line ->
+                val idx = line.indexOf('=')
+                if (idx > 0) {
+                    map["$ns:${line.substring(0, idx).trim()}"] = line.substring(idx + 1)
+                }
+            }
+        }
+        ingest("global", sections["GLOBAL"].orEmpty())
+        ingest("system", sections["SYSTEM"].orEmpty())
+        ingest("secure", sections["SECURE"].orEmpty())
+
+        fun isOn(ns: String, key: String): Boolean {
+            val v = map["$ns:$key"]?.trim()
+            return v != null && v != "0" && v != "null" && v.isNotBlank()
+        }
+
+        fun cleanStr(ns: String, key: String, default: String): String {
+            val v = map["$ns:$key"]?.trim()
+            return if (v.isNullOrBlank() || v == "null") default else v
+        }
+
+        val densityLines = sections["DENSITY"].orEmpty()
+        val physicalDensity = Regex("Physical density:\\s*(\\d+)").find(densityLines)?.groupValues?.get(1).orEmpty()
+        val overrideDensity = Regex("Override density:\\s*(\\d+)").find(densityLines)?.groupValues?.get(1).orEmpty()
+
+        val sizeLines = sections["SIZE"].orEmpty()
+        val physicalSize = Regex("Physical size:\\s*([0-9x]+)").find(sizeLines)?.groupValues?.get(1).orEmpty()
+        val overrideSize = Regex("Override size:\\s*([0-9x]+)").find(sizeLines)?.groupValues?.get(1).orEmpty()
+
+        val winAnim = cleanStr("global", "window_animation_scale", "1.0")
+        val transAnim = cleanStr("global", "transition_animation_scale", "1.0")
+        val animDur = cleanStr("global", "animator_duration_scale", "1.0")
+
+        val displayState = SystemTweakState(
+            windowAnimScale = winAnim,
+            transitionAnimScale = transAnim,
+            animatorDurationScale = animDur,
+            displayDensity = physicalDensity,
+            overrideDensity = overrideDensity,
+            displaySize = physicalSize,
+            overrideSize = overrideSize,
+            adbTcpPort = sections["ADB_PORT"].orEmpty().trim().ifBlank { "-1" },
+            wifiIp = sections["WIFI_IP"].orEmpty().trim(),
+            showTouches = isOn("system", "show_touches"),
+            stayOnCharging = (map["global:stay_on_while_plugged_in"]?.trim()?.toIntOrNull() ?: 0) > 0,
+            selinuxMode = sections["SELINUX"].orEmpty().trim().ifBlank { "Unknown" }
+        )
+
+        val batterySpoof = UniversalTweaksParsers.parseBatterySpoofState(
+            dumpsysOutput = sections["BAT_DUMP"].orEmpty(),
+            cmdBatteryHelp = cachedBatteryHelp.orEmpty()
+        )
+        val thermalSpoof = UniversalTweaksParsers.parseThermalSpoofState(
+            helpOutput = cachedThermalHelp.orEmpty(),
+            dumpsysThermal = sections["TH_DUMP"].orEmpty()
+        )
+
+        val universalState = UniversalSettingsState(
+            batterySaver = isOn("global", "low_power"),
+            airplaneMode = isOn("global", "airplane_mode_on"),
+            wifiEnabled = isOn("global", "wifi_on"),
+            mobileDataEnabled = isOn("global", "mobile_data"),
+            adbEnabled = isOn("global", "adb_enabled"),
+            devOptionsEnabled = isOn("global", "development_settings_enabled"),
+            showTouches = isOn("system", "show_touches"),
+            stayOnCharging = isOn("global", "stay_on_while_plugged_in"),
+            freeformWindows = isOn("global", "enable_freeform_support"),
+            forceDesktopMode = isOn("global", "force_desktop_mode_on_external_displays"),
+            fontScale = cleanStr("system", "font_scale", "1.0"),
+            screenTimeoutMs = cleanStr("system", "screen_off_timeout", "60000").toLongOrNull() ?: 60_000L,
+            windowAnimScale = winAnim,
+            transitionAnimScale = transAnim,
+            animatorDurationScale = animDur,
+            batterySpoof = batterySpoof,
+            thermalSpoof = thermalSpoof
+        )
+
+        TweaksBundle(
+            displayState = displayState,
+            universalState = universalState,
+            hiddenValuesMap = map
+        )
+    }
 
     suspend fun loadState(): UniversalSettingsState = withContext(Dispatchers.IO) {
         val script = """

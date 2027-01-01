@@ -45,14 +45,24 @@ class AppManagerRepository(
         combined.putAll(currentMap)
 
         val pm = context.packageManager
+        val labelCache = HashMap<String, String>(512)
+        runCatching {
+            @Suppress("DEPRECATION")
+            val installed = pm.getInstalledApplications(
+                PackageManager.MATCH_UNINSTALLED_PACKAGES or PackageManager.MATCH_DISABLED_COMPONENTS
+            )
+            installed.forEach { info ->
+                val pkg = info.packageName
+                val label = runCatching { pm.getApplicationLabel(info).toString() }.getOrNull()
+                if (!label.isNullOrBlank()) labelCache[pkg] = label
+            }
+        }
+
         val apps = combined.entries.map { (pkg, path) ->
             val isSystem = (pkg in systemSet) || AppParsers.isSystemApkPath(path)
             val isUninstalled = pkg !in currentMap
             val isDisabled = pkg in disabledSet
-            val label = runCatching {
-                val info = pm.getApplicationInfo(pkg, 0)
-                pm.getApplicationLabel(info).toString()
-            }.getOrElse { AppParsers.fallbackLabel(pkg) }
+            val label = labelCache[pkg] ?: AppParsers.fallbackLabel(pkg)
             val (risk, reason) = AppParsers.classifyRisk(pkg, isSystem)
             ManagedApp(
                 packageName = pkg,
@@ -64,7 +74,7 @@ class AppManagerRepository(
                 riskLevel = risk,
                 riskReason = reason
             )
-        }.sortedWith(compareBy({ it.isUninstalledForUser0 }, { it.label.lowercase() }, { it.packageName }))
+        }.sortedWith(compareBy({ it.isUninstalledForUser0 }, { it.labelLower }, { it.packageName }))
 
         Result.success(apps)
     }

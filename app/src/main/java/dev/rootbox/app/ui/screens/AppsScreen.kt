@@ -97,7 +97,8 @@ fun AppsScreen(
         return
     }
 
-    val filteredApps = remember(state.apps, state.appFilter, state.appSearch) {
+    val filteredApps = remember(state.apps, state.appFilter, state.appSearch, sortMode) {
+        val q = state.appSearch.trim().lowercase()
         val base = state.apps.filter { app ->
             val matchesFilter = when (state.appFilter) {
                 AppFilter.ALL -> true
@@ -106,16 +107,15 @@ fun AppsScreen(
                 AppFilter.FROZEN -> app.isDisabled && !app.isUninstalledForUser0
                 AppFilter.UNINSTALLED -> app.isUninstalledForUser0
             }
-            val q = state.appSearch.trim()
             val matchesQuery = q.isEmpty() ||
-                app.label.contains(q, ignoreCase = true) ||
-                app.packageName.contains(q, ignoreCase = true)
+                app.labelLower.contains(q) ||
+                app.packageLower.contains(q)
             matchesFilter && matchesQuery
         }
         when (sortMode) {
-            "SAFE_FIRST" -> base.sortedWith(compareBy({ it.riskLevel.ordinal }, { it.label.lowercase() }))
-            "RISK_FIRST" -> base.sortedWith(compareByDescending<ManagedApp> { it.riskLevel.ordinal }.thenBy { it.label.lowercase() })
-            else -> base.sortedBy { it.label.lowercase() }
+            "SAFE_FIRST" -> base.sortedWith(compareBy({ it.riskLevel.ordinal }, { it.labelLower }))
+            "RISK_FIRST" -> base.sortedWith(compareByDescending<ManagedApp> { it.riskLevel.ordinal }.thenBy { it.labelLower })
+            else -> base.sortedBy { it.labelLower }
         }
     }
 

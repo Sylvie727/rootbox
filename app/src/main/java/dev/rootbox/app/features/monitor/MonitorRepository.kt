@@ -13,33 +13,35 @@ class MonitorRepository {
     suspend fun collectSnapshot(): SystemSnapshot = withContext(Dispatchers.IO) {
         val script = """
             echo "<<<STAT>>>"
-            head -n 1 /proc/stat 2>/dev/null || true
+            IFS= read -r _stat < /proc/stat 2>/dev/null && echo "${'$'}_stat"
             echo "<<<LOAD>>>"
-            cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || true
+            read -r _l1 _l2 _l3 _rest < /proc/loadavg 2>/dev/null && echo "${'$'}_l1 ${'$'}_l2 ${'$'}_l3"
             echo "<<<UPTIME>>>"
-            cut -d' ' -f1 /proc/uptime 2>/dev/null | cut -d'.' -f1
+            read -r _up _rest < /proc/uptime 2>/dev/null && echo "${'$'}{_up%%.*}"
             echo "<<<MEM>>>"
             cat /proc/meminfo 2>/dev/null || true
             echo "<<<CORES>>>"
             if [ -f /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_governors ]; then
-              echo "GOVS|$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_governors 2>/dev/null)"
+              IFS= read -r _govs < /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_governors 2>/dev/null && echo "GOVS|${'$'}_govs"
             fi
             for cpu in /sys/devices/system/cpu/cpu[0-9]*; do
               [ -d "${'$'}cpu" ] || continue
               idx=${'$'}{cpu##*cpu}
               online=1
-              if [ -f "${'$'}cpu/online" ]; then online=$(cat "${'$'}cpu/online" 2>/dev/null || echo 1); fi
-              cur=$(cat "${'$'}cpu/cpufreq/scaling_cur_freq" 2>/dev/null || echo 0)
-              min=$(cat "${'$'}cpu/cpufreq/cpuinfo_min_freq" 2>/dev/null || echo 0)
-              max=$(cat "${'$'}cpu/cpufreq/cpuinfo_max_freq" 2>/dev/null || echo 0)
-              gov=$(cat "${'$'}cpu/cpufreq/scaling_governor" 2>/dev/null || echo "")
+              [ -r "${'$'}cpu/online" ] && read -r online < "${'$'}cpu/online" 2>/dev/null
+              cur=0; min=0; max=0; gov=""
+              [ -r "${'$'}cpu/cpufreq/scaling_cur_freq" ] && read -r cur < "${'$'}cpu/cpufreq/scaling_cur_freq" 2>/dev/null
+              [ -r "${'$'}cpu/cpufreq/cpuinfo_min_freq" ] && read -r min < "${'$'}cpu/cpufreq/cpuinfo_min_freq" 2>/dev/null
+              [ -r "${'$'}cpu/cpufreq/cpuinfo_max_freq" ] && read -r max < "${'$'}cpu/cpufreq/cpuinfo_max_freq" 2>/dev/null
+              [ -r "${'$'}cpu/cpufreq/scaling_governor" ] && read -r gov < "${'$'}cpu/cpufreq/scaling_governor" 2>/dev/null
               echo "${'$'}idx|${'$'}online|${'$'}cur|${'$'}min|${'$'}max|${'$'}gov"
             done
             echo "<<<THERMAL>>>"
             for z in /sys/class/thermal/thermal_zone*; do
               [ -d "${'$'}z" ] || continue
-              t=$(cat "${'$'}z/type" 2>/dev/null || basename "${'$'}z")
-              v=$(cat "${'$'}z/temp" 2>/dev/null || echo "")
+              t="${'$'}{z##*/}"; v=""
+              [ -r "${'$'}z/type" ] && IFS= read -r t < "${'$'}z/type" 2>/dev/null
+              [ -r "${'$'}z/temp" ] && read -r v < "${'$'}z/temp" 2>/dev/null
               [ -n "${'$'}v" ] && echo "${'$'}t|${'$'}v"
             done
             echo "<<<DF>>>"

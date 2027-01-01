@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class RootBoxTab(val label: String) {
     HOME("Home"),
@@ -109,6 +110,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val tweaksRepo = UniversalTweaksRepository()
     private val appRepo = AppManagerRepository(application, store)
     private val moduleRepo = ModuleRepository()
+    private val isRefreshingSnapshot = AtomicBoolean(false)
+    private val isRefreshingLogs = AtomicBoolean(false)
+    private val isRefreshingTweaks = AtomicBoolean(false)
+
+    @Volatile
+    private var lastSnapshotAtMs: Long = 0L
+
+    @Volatile
+    private var lastTweaksAtMs: Long = 0L
 
     private val _state = MutableStateFlow(
         RootBoxUiState(
@@ -126,24 +136,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectTab(tab: RootBoxTab) {
-        _state.update { it.copy(selectedTab = tab) }
+        if (_state.value.selectedTab != tab) {
+            _state.update { it.copy(selectedTab = tab) }
+        }
         val env = _state.value.environment
         if (!env.hasRoot) return
+        val now = System.currentTimeMillis()
         when (tab) {
             RootBoxTab.HOME -> {
-                refreshMonitorSnapshot()
-                refreshTweaks()
+                if (now - lastSnapshotAtMs > 3_000L) refreshMonitorSnapshot()
+                if (now - lastTweaksAtMs > 4_000L) refreshTweaks()
             }
-            RootBoxTab.MONITOR -> refreshMonitorSnapshot()
+            RootBoxTab.MONITOR -> if (now - lastSnapshotAtMs > 2_000L) refreshMonitorSnapshot()
             RootBoxTab.TOOLS -> {
-                refreshTweaks()
+                if (now - lastTweaksAtMs > 4_000L) refreshTweaks()
                 if (_state.value.settingsEntries.isEmpty()) loadSettingsList(_state.value.settingsNamespace)
                 if (_state.value.properties.isEmpty()) loadSystemProperties()
             }
             RootBoxTab.APPS -> if (_state.value.apps.isEmpty()) refreshApps()
             RootBoxTab.MODULES -> {
                 if (_state.value.modules.isEmpty()) refreshModules()
-                refreshHosts()
+                if (_state.value.hostsStatus.totalLines == 0) refreshHosts()
             }
         }
     }
@@ -168,9 +181,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             if (env.hasRoot) {
-                refreshMonitorSnapshot()
-                refreshTweaks()
-                refreshHosts()
+                // Run initial hydration sequentially on the persistent su session to prevent
+                // lock contention and startup jank.
+                if (isRefreshingSnapshot.compareAndSet(false, true)) {
+                    try {
+                        val snap = monitorRepo.collectSnapshot()
+                        lastSnapshotAtMs = System.currentTimeMillis()
+                        _state.update { it.copy(snapshot = snap) }
+                    } finally {
+                        isRefreshingSnapshot.set(false)
+                    }
+                }
+                loadTweaksInternal()
+                val status = moduleRepo.loadHostsStatus()
+                _state.update { it.copy(hostsStatus = status, isLoadingHosts = false) }
             }
         }
     }
@@ -178,6 +202,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateSuConfig(config: SuConfig) {
         store.saveSuConfig(config)
         RootShell.updateConfig(config)
+        tweaksRepo.clearCapabilityCache()
         _state.update { it.copy(suConfig = config) }
         refreshEnvironment()
         postMessage("Updated su configuration and re-probed root.")
@@ -199,10 +224,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- Monitor & Logcat ---
 
     fun refreshMonitorSnapshot() {
+        if (!_state.value.environment.hasRoot) return
+        if (!isRefreshingSnapshot.compareAndSet(false, true)) return
         viewModelScope.launch {
-            if (!_state.value.environment.hasRoot) return@launch
-            val snap = monitorRepo.collectSnapshot()
-            _state.update { it.copy(snapshot = snap) }
+            try {
+                val snap = monitorRepo.collectSnapshot()
+                lastSnapshotAtMs = System.currentTimeMillis()
+                _state.update { it.copy(snapshot = snap) }
+            } finally {
+                isRefreshingSnapshot.set(false)
+            }
         }
     }
 
@@ -232,15 +263,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshLogs() {
+        if (!isRefreshingLogs.compareAndSet(false, true)) return
         viewModelScope.launch {
-            _state.update { it.copy(isLoadingLogs = true) }
-            val source = _state.value.logSource
-            monitorRepo.fetchLogs(source, lineCount = 300)
-                .onSuccess { entries -> _state.update { it.copy(logs = entries, isLoadingLogs = false) } }
-                .onFailure { err ->
-                    _state.update { it.copy(isLoadingLogs = false) }
-                    postMessage(err.message ?: "Failed to load logs")
-                }
+            try {
+                _state.update { it.copy(isLoadingLogs = true) }
+                val source = _state.value.logSource
+                monitorRepo.fetchLogs(source, lineCount = 300)
+                    .onSuccess { entries -> _state.update { it.copy(logs = entries, isLoadingLogs = false) } }
+                    .onFailure { err ->
+                        _state.update { it.copy(isLoadingLogs = false) }
+                        postMessage(err.message ?: "Failed to load logs")
+                    }
+            } finally {
+                isRefreshingLogs.set(false)
+            }
         }
     }
 
@@ -343,23 +379,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- Universal Tweaks & Spoofing ---
 
     fun refreshTweaks() {
+        if (!_state.value.environment.hasRoot) return
         viewModelScope.launch {
-            if (!_state.value.environment.hasRoot) return@launch
-            val display = scriptRepo.loadTweakState()
-            val universal = tweaksRepo.loadState()
-            val hiddenMap = tweaksRepo.loadHiddenValuesMap()
+            loadTweaksInternal()
+        }
+    }
+
+    private suspend fun loadTweaksInternal() {
+        if (!isRefreshingTweaks.compareAndSet(false, true)) return
+        try {
+            val bundle = tweaksRepo.loadTweaksBundle()
+            lastTweaksAtMs = System.currentTimeMillis()
             _state.update {
                 it.copy(
-                    tweakState = display,
-                    universalSettings = universal,
-                    hiddenValuesMap = hiddenMap,
+                    tweakState = bundle.displayState,
+                    universalSettings = bundle.universalState,
+                    hiddenValuesMap = bundle.hiddenValuesMap,
                     environment = it.environment.copy(
                         capabilities = it.environment.capabilities.copy(
-                            selinuxMode = display.selinuxMode.ifBlank { it.environment.capabilities.selinuxMode }
+                            selinuxMode = bundle.displayState.selinuxMode.ifBlank { it.environment.capabilities.selinuxMode }
                         )
                     )
                 )
             }
+        } finally {
+            isRefreshingTweaks.set(false)
         }
     }
 

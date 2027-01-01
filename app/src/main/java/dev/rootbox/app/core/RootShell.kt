@@ -3,12 +3,20 @@ package dev.rootbox.app.core
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.BufferedReader
+import java.io.BufferedWriter
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.util.UUID
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 object RootShell {
     private const val MAX_OUTPUT_BYTES = 2 * 1024 * 1024 // 2 MiB safety cap
+    private const val MAX_OUTPUT_CHARS = 1024 * 1024 // 1M chars safety cap for persistent reader
 
     private val CANDIDATE_SU_PATHS = listOf(
         "su",
@@ -35,6 +43,46 @@ object RootShell {
     @Volatile
     private var cachedMountMaster: Boolean = false
 
+    private val sessionLock = Any()
+    private var activeSession: PersistentSession? = null
+
+    private val ioExecutor = Executors.newCachedThreadPool { runnable ->
+        Thread(runnable, "rootbox-su-io").apply { isDaemon = true }
+    }
+
+    private class PersistentSession(
+        val args: List<String>,
+        val process: Process,
+        val writer: BufferedWriter,
+        val stdoutReader: BufferedReader,
+        val stderrBuffer: StringBuilder,
+        val stderrThread: Thread
+    ) {
+        val label: String = args.joinToString(" ")
+
+        fun isAlive(): Boolean = runCatching { process.isAlive }.getOrDefault(false)
+
+        fun drainStderr(): String = synchronized(stderrBuffer) {
+            if (stderrBuffer.isEmpty()) return ""
+            val text = stderrBuffer.toString().trim()
+            stderrBuffer.setLength(0)
+            text
+        }
+
+        fun close() {
+            runCatching {
+                writer.write("\nexit\n")
+                writer.flush()
+            }
+            runCatching { writer.close() }
+            runCatching { stdoutReader.close() }
+            runCatching { process.destroy() }
+            if (runCatching { process.isAlive }.getOrDefault(false)) {
+                runCatching { process.destroyForcibly() }
+            }
+        }
+    }
+
     fun updateConfig(newConfig: SuConfig) {
         if (config != newConfig) {
             config = newConfig
@@ -45,9 +93,13 @@ object RootShell {
     fun getConfig(): SuConfig = config
 
     fun resetCache() {
-        cachedCommand = null
-        cachedSuPath = ""
-        cachedMountMaster = false
+        synchronized(sessionLock) {
+            activeSession?.close()
+            activeSession = null
+            cachedCommand = null
+            cachedSuPath = ""
+            cachedMountMaster = false
+        }
     }
 
     private fun buildCandidateCommands(): List<Pair<String, List<String>>> {
@@ -87,12 +139,129 @@ object RootShell {
                     candidates.add(suPath to args)
                 }
             }
-            // If user explicitly set a custom path, try only that path first before falling back only in AUTO
             if (currentCfg.customSuPath.isNotBlank() && suPath == currentCfg.customSuPath.trim() && currentCfg.invocationMode != SuInvocationMode.AUTO) {
                 break
             }
         }
         return candidates
+    }
+
+    private fun openPersistentSession(args: List<String>): PersistentSession {
+        val process = ProcessBuilder(args).start()
+        val stderrBuffer = StringBuilder(256)
+        val stderrThread = Thread({
+            runCatching {
+                BufferedReader(InputStreamReader(process.errorStream, Charsets.UTF_8)).use { errReader ->
+                    val buf = CharArray(2048)
+                    while (true) {
+                        val n = errReader.read(buf)
+                        if (n <= 0) break
+                        synchronized(stderrBuffer) {
+                            val remain = 16_384 - stderrBuffer.length
+                            if (remain > 0) {
+                                stderrBuffer.append(buf, 0, minOf(n, remain))
+                            }
+                        }
+                    }
+                }
+            }
+        }, "rootbox-su-err").apply {
+            isDaemon = true
+            start()
+        }
+        return PersistentSession(
+            args = args,
+            process = process,
+            writer = BufferedWriter(OutputStreamWriter(process.outputStream, Charsets.UTF_8)),
+            stdoutReader = BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8), 16_384),
+            stderrBuffer = stderrBuffer,
+            stderrThread = stderrThread
+        )
+    }
+
+    private fun runInSession(
+        session: PersistentSession,
+        command: String,
+        timeoutSeconds: Long
+    ): ShellResult {
+        val startMs = System.currentTimeMillis()
+        val token = UUID.randomUUID().toString().replace("-", "").take(12)
+        val startMarker = "__RB_START_${token}__"
+        val endPrefix = "__RB_END_${token}:"
+
+        // Discard any leftover stderr from prior command
+        session.drainStderr()
+
+        val future = ioExecutor.submit<Pair<Int, String>> {
+            session.writer.write("echo '$startMarker'\n")
+            session.writer.write(command)
+            if (!command.endsWith("\n")) session.writer.newLine()
+            session.writer.write("__rb_rc=\$?\n")
+            session.writer.write("echo '${endPrefix}'\"\$__rb_rc\"'__'\n")
+            session.writer.flush()
+
+            var started = false
+            var truncated = false
+            val out = StringBuilder(512)
+            while (true) {
+                val line = session.stdoutReader.readLine() ?: throw IllegalStateException("Root shell closed.")
+                if (!started) {
+                    if (line == startMarker) started = true
+                    continue
+                }
+                if (line.startsWith(endPrefix) && line.endsWith("__")) {
+                    val codeStr = line.removePrefix(endPrefix).removeSuffix("__")
+                    val code = codeStr.toIntOrNull() ?: 0
+                    return@submit code to out.toString().trim()
+                }
+                if (out.length < MAX_OUTPUT_CHARS) {
+                    val remain = MAX_OUTPUT_CHARS - out.length
+                    if (line.length <= remain) {
+                        out.append(line).append('\n')
+                    } else {
+                        out.append(line, 0, remain).append("\n... [output truncated]")
+                        truncated = true
+                    }
+                } else if (!truncated) {
+                    out.append("\n... [output truncated]")
+                    truncated = true
+                }
+            }
+            @Suppress("UNREACHABLE_CODE")
+            -1 to ""
+        }
+
+        return try {
+            val (exitCode, stdout) = future.get(timeoutSeconds, TimeUnit.SECONDS)
+            val stderr = session.drainStderr()
+            ShellResult(
+                exitCode = exitCode,
+                stdout = stdout,
+                stderr = stderr,
+                durationMs = System.currentTimeMillis() - startMs,
+                usedCommand = session.label
+            )
+        } catch (e: TimeoutException) {
+            future.cancel(true)
+            session.close()
+            ShellResult(
+                exitCode = -1,
+                stdout = "",
+                stderr = "Timed out after ${timeoutSeconds}s.",
+                durationMs = System.currentTimeMillis() - startMs,
+                usedCommand = session.label
+            )
+        } catch (e: Exception) {
+            val stderr = session.drainStderr()
+            session.close()
+            ShellResult(
+                exitCode = -1,
+                stdout = "",
+                stderr = stderr.ifBlank { e.cause?.message ?: e.message ?: "Root shell failed." },
+                durationMs = System.currentTimeMillis() - startMs,
+                usedCommand = session.label
+            )
+        }
     }
 
     private fun readBounded(stream: InputStream, buffer: ByteArrayOutputStream) {
@@ -123,12 +292,8 @@ object RootShell {
             val stdoutBuf = ByteArrayOutputStream()
             val stderrBuf = ByteArrayOutputStream()
 
-            val outThread = Thread {
-                runCatching { readBounded(process.inputStream, stdoutBuf) }
-            }.apply { isDaemon = true; start() }
-            val errThread = Thread {
-                runCatching { readBounded(process.errorStream, stderrBuf) }
-            }.apply { isDaemon = true; start() }
+            val outFuture = ioExecutor.submit { runCatching { readBounded(process.inputStream, stdoutBuf) } }
+            val errFuture = ioExecutor.submit { runCatching { readBounded(process.errorStream, stderrBuf) } }
 
             runCatching {
                 process.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
@@ -151,8 +316,8 @@ object RootShell {
                     usedCommand = label
                 )
             }
-            outThread.join(1500)
-            errThread.join(1500)
+            runCatching { outFuture.get(1500, TimeUnit.MILLISECONDS) }
+            runCatching { errFuture.get(1500, TimeUnit.MILLISECONDS) }
 
             ShellResult(
                 exitCode = process.exitValue(),
@@ -172,16 +337,45 @@ object RootShell {
         }
     }
 
-    /** Executes a shell command with the cached working su method (or probes automatically). */
+    /**
+     * Executes a command inside the persistent root shell session (reusing a single authenticated
+     * `su` process to eliminate repeated fork/IPC lag). Falls back cleanly if the session dies.
+     */
     fun run(command: String, timeoutSeconds: Long = 20): ShellResult {
-        val active = cachedCommand
-        if (active != null) {
-            return executeOnce(active, command, timeoutSeconds)
+        synchronized(sessionLock) {
+            val existing = activeSession
+            if (existing != null && existing.isAlive()) {
+                val res = runInSession(existing, command, timeoutSeconds)
+                if (existing.isAlive()) return res
+                activeSession = null
+                // If timed out explicitly, don't immediately re-run the same hanging command.
+                if (res.stderr.startsWith("Timed out")) return res
+            } else if (existing != null) {
+                existing.close()
+                activeSession = null
+            }
+
+            val targetArgs = cachedCommand ?: run {
+                val probed = probeWorkingSu(timeoutSeconds = minOf(timeoutSeconds, 10L))
+                if (!probed.isSuccess) return probed
+                cachedCommand ?: return probed
+            }
+
+            // Re-open persistent session for fast subsequent commands.
+            val fresh = runCatching { openPersistentSession(targetArgs) }.getOrNull()
+            if (fresh != null) {
+                val check = runInSession(fresh, command, timeoutSeconds)
+                if (fresh.isAlive()) {
+                    activeSession = fresh
+                    return check
+                }
+                fresh.close()
+                if (check.stderr.startsWith("Timed out")) return check
+            }
+
+            // Safe one-shot fallback if the ROM's su wrapper refuses interactive stdin reuse.
+            return executeOnce(targetArgs, command, timeoutSeconds)
         }
-        val probed = probeWorkingSu(timeoutSeconds = minOf(timeoutSeconds, 10L))
-        if (!probed.isSuccess) return probed
-        val verified = cachedCommand ?: return probed
-        return executeOnce(verified, command, timeoutSeconds)
     }
 
     /** Runs a non-root shell command safely (useful for read-only fallbacks). */
@@ -189,11 +383,44 @@ object RootShell {
         return executeOnce(listOf("sh", "-c", command), "", timeoutSeconds)
     }
 
-    /** Probes all candidate su paths & invocation flags until one actually yields uid=0. */
+    /** Probes candidate su paths & flags until one actually yields uid=0, keeping it open. */
     private fun probeWorkingSu(timeoutSeconds: Long = 8): ShellResult {
-        resetCache()
+        activeSession?.close()
+        activeSession = null
+        cachedCommand = null
+        cachedSuPath = ""
+        cachedMountMaster = false
+
         var lastResult = ShellResult(-1, "", "No working su binary found on this device.")
         for ((suPath, args) in buildCandidateCommands()) {
+            // Try opening as a persistent session directly to avoid paying su startup cost twice!
+            val session = runCatching { openPersistentSession(args) }.getOrNull()
+            if (session != null) {
+                val res = runInSession(session, "id -u", timeoutSeconds)
+                val firstLine = res.stdout.lineSequence().firstOrNull()?.trim()
+                if (res.isSuccess && firstLine == "0" && session.isAlive()) {
+                    cachedCommand = args
+                    cachedSuPath = suPath
+                    cachedMountMaster = args.contains("-mm") || args.contains("-M")
+                    activeSession = session
+                    return res
+                }
+                session.close()
+                if (res.isSuccess && firstLine == "0") {
+                    cachedCommand = args
+                    cachedSuPath = suPath
+                    cachedMountMaster = args.contains("-mm") || args.contains("-M")
+                    return res
+                }
+                val isMissing = res.stderr.contains("No such file", ignoreCase = true) ||
+                    res.stderr.contains("error=2", ignoreCase = true) ||
+                    res.stderr.contains("not found", ignoreCase = true)
+                if (!isMissing || lastResult.stderr.contains("No working su")) {
+                    lastResult = res
+                }
+                continue
+            }
+
             val res = executeOnce(args, "id -u", timeoutSeconds)
             val firstLine = res.stdout.lineSequence().firstOrNull()?.trim()
             if (res.isSuccess && firstLine == "0") {
@@ -202,7 +429,6 @@ object RootShell {
                 cachedMountMaster = args.contains("-mm") || args.contains("-M")
                 return res
             }
-            // Keep most informative failure (prefer permission denied over binary missing)
             val isMissing = res.stderr.contains("No such file", ignoreCase = true) ||
                 res.stderr.contains("error=2", ignoreCase = true) ||
                 res.stderr.contains("not found", ignoreCase = true)
@@ -220,7 +446,7 @@ object RootShell {
         val cpuAbi = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"
         val fingerprint = Build.FINGERPRINT ?: ""
 
-        val probeId = probeWorkingSu(timeoutSeconds = 10)
+        val probeId = synchronized(sessionLock) { probeWorkingSu(timeoutSeconds = 10) }
         val hasRoot = probeId.isSuccess && probeId.stdout.lineSequence().firstOrNull()?.trim() == "0"
         if (!hasRoot) {
             return@withContext RootEnvironment(
@@ -276,9 +502,33 @@ object RootShell {
             echo "<<<SELINUX>>>"
             getenforce 2>/dev/null || echo "Unknown"
             echo "<<<KERNEL>>>"
-            uname -r 2>/dev/null || cat /proc/version 2>/dev/null | head -n 1
+            uname -r 2>/dev/null || head -n 1 /proc/version 2>/dev/null
             echo "<<<UPTIME>>>"
-            cut -d' ' -f1 /proc/uptime 2>/dev/null | cut -d'.' -f1
+            read -r _up _rest < /proc/uptime 2>/dev/null && echo "${'$'}{_up%%.*}"
+            echo "<<<ROM_PROPS>>>"
+            for k in \
+              ro.build.display.id ro.build.version.incremental ro.build.flavor ro.build.description \
+              ro.build.user ro.build.host ro.build.tags ro.modversion \
+              ro.grapheneos.version ro.grapheneos.build_number \
+              ro.calyxos.version ro.divestos.version \
+              ro.lineage.version ro.lineage.display.version ro.cm.version ro.cm.display.version \
+              ro.rr.version ro.resurrection.version \
+              ro.crdroid.version ro.crdroid.display.version \
+              ro.evolution.version ro.evolution.build.version \
+              ro.derpfest.version ro.rising.version ro.matrixx.version \
+              ro.pa.version ro.aospa.version ro.pixelos.version \
+              ro.pixelexperience.version org.pixelexperience.version ro.arrow.version \
+              ro.build.version.oneui ro.mi.os.version.name ro.miui.ui.version.name \
+              ro.build.version.oplusrom ro.oxygen.version \
+              ro.build.version.emui ro.build.version.harmonyos hw_sc.build.platform.version \
+              ro.vros.version ro.build.branch; do
+              _v=$(getprop "${'$'}k" 2>/dev/null)
+              [ -n "${'$'}_v" ] && echo "${'$'}k=${'$'}_v"
+            done
+            echo "<<<ROM_MARKERS>>>"
+            if [ -e /system/lib64/libhardened_malloc.so ] || [ -e /system/lib/libhardened_malloc.so ]; then echo "HMALLOC=1"; else echo "HMALLOC=0"; fi
+            if [ -d /system_ext/priv-app/AppStore ] || [ -e /system/etc/permissions/privapp-permissions-app.grapheneos.apps.xml ] || [ -d /product/priv-app/AppStore ] || [ -d /system/priv-app/AppStore ] || [ -e /system_ext/etc/permissions/privapp-permissions-grapheneos.xml ] || pm path app.grapheneos.apps >/dev/null 2>&1 || pm path app.grapheneos.info >/dev/null 2>&1 || pm path app.grapheneos.setupwizard >/dev/null 2>&1; then echo "GRAPHENE=1"; else echo "GRAPHENE=0"; fi
+            if pm path org.calyxos.bellis >/dev/null 2>&1 || pm path org.calyxos.setupwizard >/dev/null 2>&1; then echo "CALYX=1"; else echo "CALYX=0"; fi
         """.trimIndent()
 
         val probeResult = run(probeScript, timeoutSeconds = 12)
@@ -310,6 +560,28 @@ object RootShell {
         val (manager, managerVersion) = RootDetector.classifyManager(probeOutput)
         val backend = RootDetector.chooseModuleBackend(probeOutput, manager)
 
+        val romProps = RootDetector.parseRomProps(sections["ROM_PROPS"].orEmpty())
+        val markerProps = RootDetector.parseRomProps(sections["ROM_MARKERS"].orEmpty())
+        val romInfo = RootDetector.classifyRom(
+            RootDetector.RomProbeInput(
+                manufacturer = Build.MANUFACTURER.orEmpty(),
+                model = Build.MODEL.orEmpty(),
+                displayId = romProps["ro.build.display.id"].orEmpty().ifBlank { Build.DISPLAY.orEmpty() },
+                incremental = romProps["ro.build.version.incremental"].orEmpty().ifBlank { Build.VERSION.INCREMENTAL.orEmpty() },
+                flavor = romProps["ro.build.flavor"].orEmpty(),
+                description = romProps["ro.build.description"].orEmpty(),
+                fingerprint = fingerprint,
+                buildUser = romProps["ro.build.user"].orEmpty().ifBlank { Build.USER.orEmpty() },
+                buildHost = romProps["ro.build.host"].orEmpty().ifBlank { Build.HOST.orEmpty() },
+                buildTags = romProps["ro.build.tags"].orEmpty().ifBlank { Build.TAGS.orEmpty() },
+                modVersion = romProps["ro.modversion"].orEmpty(),
+                props = romProps,
+                hasGrapheneosMarker = markerProps["GRAPHENE"] == "1",
+                hasCalyxosMarker = markerProps["CALYX"] == "1",
+                hasHardenedMalloc = markerProps["HMALLOC"] == "1"
+            )
+        )
+
         RootEnvironment(
             hasRoot = true,
             manager = manager,
@@ -332,7 +604,8 @@ object RootShell {
                 busyboxPath = busyboxPath,
                 mountMasterSupported = cachedMountMaster,
                 selinuxMode = probeOutput.selinuxMode
-            )
+            ),
+            rom = romInfo
         )
     }
 

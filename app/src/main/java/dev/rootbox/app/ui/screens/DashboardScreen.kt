@@ -126,6 +126,14 @@ fun DashboardScreen(
                         ) {
                             StatusPill("uid=0", MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.primary)
                             StatusPill(
+                                if (env.rom.family.isCustom) env.rom.name else "ROM: ${env.rom.name}",
+                                if (env.rom.family.isCustom) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+                                if (env.rom.family.isCustom) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface
+                            )
+                            if (env.rom.isHardenedMalloc) {
+                                StatusPill("hardened_malloc", MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.primary)
+                            }
+                            StatusPill(
                                 "SELinux: ${env.capabilities.selinuxMode}",
                                 MaterialTheme.colorScheme.surface,
                                 MaterialTheme.colorScheme.onSurface
@@ -148,7 +156,13 @@ fun DashboardScreen(
 
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "Android ${env.androidVersion} (SDK ${env.sdkInt}) • ${env.cpuAbi} • Kernel ${env.kernelVersion.ifBlank { "—" }} • Up ${env.uptimeLabel}",
+                            text = buildString {
+                                append(env.rom.name)
+                                if (env.rom.version.isNotBlank()) append(" ${env.rom.version}")
+                                append(" • Android ${env.androidVersion} (SDK ${env.sdkInt})")
+                                append(" • ${env.cpuAbi} • Kernel ${env.kernelVersion.ifBlank { "—" }}")
+                                append(" • Up ${env.uptimeLabel}")
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

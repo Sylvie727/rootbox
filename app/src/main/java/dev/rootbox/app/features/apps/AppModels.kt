@@ -24,7 +24,10 @@ data class ManagedApp(
     val isUninstalledForUser0: Boolean,
     val riskLevel: AppRiskLevel,
     val riskReason: String = ""
-)
+) {
+    val labelLower: String = label.lowercase()
+    val packageLower: String = packageName.lowercase()
+}
 
 data class AppActionLog(
     val packageName: String,

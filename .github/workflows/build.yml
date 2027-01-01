@@ -43,14 +43,14 @@ jobs:
         run: gradle testDebugUnitTest --stacktrace
 
       - name: Build installable APK
-        run: gradle assembleDebug --stacktrace
+        run: gradle assembleRelease --stacktrace
 
       - name: Verify APK signature and package info
         id: apk
         run: |
           VERSION=$(grep 'versionName =' app/build.gradle.kts | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
           OUT_APK="RootBox-v${VERSION}.apk"
-          cp app/build/outputs/apk/debug/app-debug.apk "$OUT_APK"
+          cp app/build/outputs/apk/release/app-release.apk "$OUT_APK"
           BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
           "$BUILD_TOOLS/apksigner" verify --verbose "$OUT_APK"
           "$BUILD_TOOLS/aapt2" dump badging "$OUT_APK" | head -n 20
