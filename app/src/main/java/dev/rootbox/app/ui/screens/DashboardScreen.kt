@@ -498,7 +498,6 @@ fun DashboardScreen(
 }
 
 @Composable
-@Composable
 private fun TempRotatorCard(
     value: String,
     sensorName: String,
