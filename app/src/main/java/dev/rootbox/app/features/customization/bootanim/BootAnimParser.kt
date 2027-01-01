@@ -21,7 +21,7 @@ object BootAnimParser {
     fun parseDescTxt(raw: String): Result<Triple<Triple<Int, Int, Int>, String?, List<BootAnimPart>>> = runCatching {
         val lines = raw.lineSequence()
             .map { it.trim() }
-            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .filter { it.isNotEmpty() && (!it.startsWith("#") || HEX_BG_REGEX.matches(it)) }
             .toList()
         if (lines.isEmpty()) throw IllegalArgumentException("desc.txt is empty.")
 
