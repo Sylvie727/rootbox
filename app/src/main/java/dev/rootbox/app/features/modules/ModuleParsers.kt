@@ -17,11 +17,12 @@ object ModuleParsers {
     }
 
     fun parseHostsEntries(raw: String, maxEntries: Int = 500): Triple<Int, Int, List<HostsEntry>> {
+        if (raw.isEmpty()) return Triple(0, 0, emptyList())
         var totalLines = 0
         var blockedCount = 0
         val entries = mutableListOf<HostsEntry>()
 
-        raw.lineSequence().forEach { rawLine ->
+        raw.trimEnd('\r', '\n').lineSequence().forEach { rawLine ->
             totalLines++
             val hashIdx = rawLine.indexOf('#')
             val comment = if (hashIdx >= 0) rawLine.substring(hashIdx + 1).trim() else ""
