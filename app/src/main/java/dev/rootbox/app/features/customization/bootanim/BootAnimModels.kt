@@ -60,6 +60,7 @@ data class BootAnimEnvironmentState(
     val activeThemeProp: String = "",
     val apexOverridePath: String? = null,
     val isOverlayMounted: Boolean? = null,
+    val bootLogSummary: String = "",
     val stockFileExists: Boolean = false,
     val isProbed: Boolean = false
 ) {

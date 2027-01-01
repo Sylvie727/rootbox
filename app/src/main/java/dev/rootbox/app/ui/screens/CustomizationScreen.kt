@@ -437,6 +437,8 @@ private fun BootAnimSubScreen(
     viewModel: MainViewModel
 ) {
     var showRestoreConfirm by remember { mutableStateOf(false) }
+    var showBootLog by remember { mutableStateOf(false) }
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.importBootAnimFromUri(uri)
     }
@@ -514,6 +516,39 @@ private fun BootAnimSubScreen(
                             text = "Active: ${info.name} (${info.resolution} @ ${info.fps} FPS)",
                             style = MaterialTheme.typography.bodySmall
                         )
+                    }
+
+                    if (state.bootAnimEnv.bootLogSummary.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(onClick = { showBootLog = !showBootLog }) {
+                                Text(if (showBootLog) "Hide boot diagnostics" else "Show boot diagnostics")
+                            }
+                            if (showBootLog) {
+                                TextButton(onClick = {
+                                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(state.bootAnimEnv.bootLogSummary))
+                                }) {
+                                    Text("Copy")
+                                }
+                            }
+                        }
+                        if (showBootLog) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+                            ) {
+                                Text(
+                                    text = state.bootAnimEnv.bootLogSummary,
+                                    modifier = Modifier.padding(10.dp),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
                     }
 
                     if (state.bootAnimEnv.status != BootAnimModuleStatus.NOT_INSTALLED) {

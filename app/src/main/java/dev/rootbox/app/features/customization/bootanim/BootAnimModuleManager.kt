@@ -20,9 +20,10 @@ object BootAnimModuleManager {
     const val MODULE_TMP_DIR = "/data/adb/modules/.${MODULE_ID}_tmp"
     const val STATE_DIR = "/data/adb/rootbox_bootanim"
     const val ACTIVE_STATE_PATH = "$STATE_DIR/active_state.json"
+    const val BOOT_LOG_PATH = "$STATE_DIR/boot_debug.log"
 
-    private const val MODULE_VERSION = "2.1.1"
-    private const val MODULE_VERSION_CODE = "3"
+    private const val MODULE_VERSION = "2.1.2"
+    private const val MODULE_VERSION_CODE = "4"
     const val APEX_BOOTANIM_PATH = "/apex/com.android.bootanimation/etc/bootanimation.zip"
 
     private val CANDIDATE_TARGET_PATHS = listOf(
@@ -125,6 +126,8 @@ object BootAnimModuleManager {
               done
             fi
             if [ -f "${'$'}PRIMARY" ]; then sha256sum "${'$'}PRIMARY" 2>/dev/null | awk '{print $1}' || true; fi
+            echo "<<<BOOT_LOG>>>"
+            if [ -f ${ShellEscape.quote(BOOT_LOG_PATH)} ]; then tail -n 45 ${ShellEscape.quote(BOOT_LOG_PATH)} 2>/dev/null || true; fi
         """.trimIndent()
 
         val res = RootShell.run(script, timeoutSeconds = 15)
@@ -147,7 +150,8 @@ object BootAnimModuleManager {
         val remove = section("<<<MOD_REMOVE>>>", "<<<MOD_PENDING>>>") == "1"
         val pending = section("<<<MOD_PENDING>>>", "<<<ACTIVE_JSON>>>") == "1"
         val activeRaw = section("<<<ACTIVE_JSON>>>", "<<<LIVE_SHA>>>")
-        val liveSha = section("<<<LIVE_SHA>>>", null).lowercase()
+        val liveSha = section("<<<LIVE_SHA>>>", "<<<BOOT_LOG>>>").lowercase()
+        val bootLog = section("<<<BOOT_LOG>>>", null)
 
         val status = when {
             !exists -> BootAnimModuleStatus.NOT_INSTALLED
@@ -196,6 +200,7 @@ object BootAnimModuleManager {
             activeThemeProp = themeLabel,
             apexOverridePath = apexPath,
             isOverlayMounted = overlayMounted,
+            bootLogSummary = bootLog,
             stockFileExists = foundTargets.isNotEmpty(),
             isProbed = true
         )
@@ -209,6 +214,135 @@ object BootAnimModuleManager {
         appendLine("author=RootBox")
         appendLine("description=Systemless custom boot animation overlaying ${targetPaths.joinToString(", ")}. Disable or remove in RootBox or your root manager to restore stock.")
     }
+
+    /**
+     * Early boot hook (runs on Magisk, KernelSU, and APatch before Magic Mount finishes).
+     * Solves the race where Android starts bootanimation before Magic Mount overlays /product/media:
+     * - Never uses `set -e` and never blocks with sleeps (bootloop-safe).
+     * - Resolves symlinks (e.g. bootanimation-dark.zip -> bootanimation.zip), matches stock SELinux
+     *   context, and bind-mounts only when device:inode differs (no double-mounts).
+     * - If bootanimation is already running and opened a stale/stock inode, restarts bootanim at most
+     *   once per boot (guarded by /dev/.rootbox_bootanim_restarted, sys.boot_completed, and exit prop).
+     */
+    fun buildPostFsDataSh(): String = """
+        #!/system/bin/sh
+        MODDIR=${'$'}{0%/*}
+        STATE_DIR="$STATE_DIR"
+        LOG="$BOOT_LOG_PATH"
+        RESTART_FLAG="/dev/.rootbox_bootanim_restarted"
+
+        [ -f "${'$'}MODDIR/disable" ] && exit 0
+        [ -f "${'$'}MODDIR/remove" ] && exit 0
+
+        mkdir -p "${'$'}STATE_DIR" 2>/dev/null || true
+        {
+          echo "stage=post-fs-data"
+          echo "sdk=${'$'}(getprop ro.build.version.sdk 2>/dev/null)"
+          echo "theme=${'$'}(getprop ro.boot.theme 2>/dev/null)"
+          echo "prop_file=${'$'}(getprop ro.product.bootanim.file 2>/dev/null)"
+          echo "svc_bootanim=${'$'}(getprop init.svc.bootanim 2>/dev/null)"
+          echo "bootanim_exit=${'$'}(getprop service.bootanim.exit 2>/dev/null)"
+        } > "${'$'}LOG" 2>/dev/null || true
+        chmod 0644 "${'$'}LOG" 2>/dev/null || true
+
+        PRIMARY_SRC=""
+        for f in "${'$'}MODDIR/system/product/media/bootanimation-dark.zip" "${'$'}MODDIR/system/product/media/bootanimation.zip" "${'$'}MODDIR/system/oem/media/bootanimation.zip" "${'$'}MODDIR/system/media/bootanimation.zip" "${'$'}MODDIR/system/system_ext/media/bootanimation.zip"; do
+          if [ -f "${'$'}f" ]; then
+            SZ="${'$'}(stat -c '%s' "${'$'}f" 2>/dev/null || echo 0)"
+            if [ "${'$'}SZ" -ge 128 ] 2>/dev/null; then
+              PRIMARY_SRC="${'$'}f"
+              break
+            fi
+          fi
+        done
+        if [ -z "${'$'}PRIMARY_SRC" ]; then
+          echo "error=missing_primary_src" >> "${'$'}LOG" 2>/dev/null || true
+          exit 0
+        fi
+
+        # Build candidate target list (includes ro.product.bootanim.file if safe)
+        TARGETS=""
+        PROP_FILE="${'$'}(getprop ro.product.bootanim.file 2>/dev/null | tr -d '\r\n')"
+        case "${'$'}PROP_FILE" in
+          ""|*/*|*..*) ;;
+          *.zip) TARGETS="/product/media/${'$'}PROP_FILE" ;;
+        esac
+        TARGETS="${'$'}TARGETS /product/media/bootanimation-dark.zip /product/media/bootanimation.zip /oem/media/bootanimation-dark.zip /oem/media/bootanimation.zip /system/media/bootanimation-dark.zip /system/media/bootanimation.zip /system_ext/media/bootanimation-dark.zip /system_ext/media/bootanimation.zip"
+
+        DID_BIND=0
+        EXPECTED_INO=""
+        MOUNTED_LIST=""
+        for DST in ${'$'}TARGETS; do
+          [ -e "${'$'}DST" ] || continue
+          REL="${'$'}{DST#/}"
+          case "${'$'}REL" in
+            system/*) ;;
+            *) REL="system/${'$'}REL" ;;
+          esac
+          SRC="${'$'}MODDIR/${'$'}REL"
+          [ -f "${'$'}SRC" ] || SRC="${'$'}PRIMARY_SRC"
+          REAL_DST="${'$'}(readlink -f "${'$'}DST" 2>/dev/null || echo "${'$'}DST")"
+          [ -f "${'$'}REAL_DST" ] || continue
+
+          # Skip duplicate resolved symlink target already processed
+          case " ${'$'}MOUNTED_LIST " in
+            *" ${'$'}REAL_DST "*) continue ;;
+          esac
+          MOUNTED_LIST="${'$'}MOUNTED_LIST ${'$'}REAL_DST"
+
+          CTX="${'$'}(ls -Zd "${'$'}REAL_DST" 2>/dev/null | awk '{print ${'$'}1}')"
+          if [ -z "${'$'}CTX" ] || [ "${'$'}CTX" = "?" ]; then
+            CTX="u:object_r:system_file:s0"
+          fi
+          chcon "${'$'}CTX" "${'$'}SRC" 2>/dev/null || chcon u:object_r:system_file:s0 "${'$'}SRC" 2>/dev/null || true
+          chmod 0644 "${'$'}SRC" 2>/dev/null || true
+
+          SRC_INO="${'$'}(stat -L -c '%d:%i' "${'$'}SRC" 2>/dev/null || echo '')"
+          DST_INO="${'$'}(stat -L -c '%d:%i' "${'$'}REAL_DST" 2>/dev/null || echo '')"
+          [ -z "${'$'}EXPECTED_INO" ] && EXPECTED_INO="${'$'}SRC_INO"
+
+          if [ -n "${'$'}SRC_INO" ] && [ "${'$'}SRC_INO" != "${'$'}DST_INO" ]; then
+            if mount -o bind "${'$'}SRC" "${'$'}REAL_DST" 2>>"${'$'}LOG"; then
+              DID_BIND=1
+              echo "bind=${'$'}REAL_DST ok (${'$'}DST_INO -> ${'$'}SRC_INO, ctx=${'$'}CTX)" >> "${'$'}LOG" 2>/dev/null || true
+            else
+              echo "bind=${'$'}REAL_DST failed" >> "${'$'}LOG" 2>/dev/null || true
+            fi
+          else
+            echo "bind=${'$'}REAL_DST already_matched (${'$'}DST_INO)" >> "${'$'}LOG" 2>/dev/null || true
+          fi
+        done
+
+        # Restart bootanim once if it started before our mount took effect
+        if [ "${'$'}(getprop sys.boot_completed 2>/dev/null)" != "1" ] && \
+           [ "${'$'}(getprop service.bootanim.exit 2>/dev/null)" != "1" ] && \
+           [ "${'$'}(getprop init.svc.bootanim 2>/dev/null)" = "running" ] && \
+           [ ! -f "${'$'}RESTART_FLAG" ]; then
+          NEED_RESTART=${'$'}DID_BIND
+          if [ "${'$'}NEED_RESTART" = "0" ] && [ -n "${'$'}EXPECTED_INO" ]; then
+            for PID in ${'$'}(pidof bootanimation 2>/dev/null || pgrep -x bootanimation 2>/dev/null || true); do
+              for FD in /proc/"${'$'}PID"/fd/*; do
+                TARGET="${'$'}(readlink "${'$'}FD" 2>/dev/null || true)"
+                case "${'$'}TARGET" in
+                  *bootanimation*.zip*)
+                    FD_INO="${'$'}(stat -L -c '%d:%i' "${'$'}FD" 2>/dev/null || echo '')"
+                    if [ "${'$'}FD_INO" != "${'$'}EXPECTED_INO" ] || [ -z "${'$'}{TARGET##*(deleted)*}" ]; then
+                      NEED_RESTART=1
+                      echo "stale_fd=${'$'}TARGET (${'$'}FD_INO != ${'$'}EXPECTED_INO)" >> "${'$'}LOG" 2>/dev/null || true
+                    fi
+                    ;;
+                esac
+              done
+            done
+          fi
+          if [ "${'$'}NEED_RESTART" = "1" ]; then
+            touch "${'$'}RESTART_FLAG" 2>/dev/null || true
+            setprop ctl.restart bootanim 2>/dev/null || true
+            echo "restart=post-fs-data" >> "${'$'}LOG" 2>/dev/null || true
+          fi
+        fi
+        exit 0
+    """.trimIndent() + "\n"
 
     fun buildCustomizeSh(): String = """
         #!/system/bin/sh
@@ -241,19 +375,110 @@ object BootAnimModuleManager {
         fi
         chmod 0755 "${'$'}MODPATH"
         set_perm_recursive "${'$'}MODPATH/system" 0 0 0755 0644
+        [ -f "${'$'}MODPATH/post-fs-data.sh" ] && chmod 0755 "${'$'}MODPATH/post-fs-data.sh"
+        [ -f "${'$'}MODPATH/service.sh" ] && chmod 0755 "${'$'}MODPATH/service.sh"
         chcon -R u:object_r:system_file:s0 "${'$'}MODPATH/system" 2>/dev/null || true
         ui_print "Done! Reboot to see your new boot animation."
     """.trimIndent() + "\n"
 
+    /**
+     * Late-start verification hook: clears pending flag immediately and launches a non-blocking
+     * background check that catches the window between post-fs-data.sh and late_start (restarting
+     * bootanim ONCE only if an open bootanimation*.zip FD still points to a stock inode), then
+     * records a compact BootAnimation/SELinux diagnostic snapshot for RootBox's UI.
+     */
     fun buildServiceSh(): String = """
         #!/system/bin/sh
         MODDIR=${'$'}{0%/*}
+        LOG="$BOOT_LOG_PATH"
+        RESTART_FLAG="/dev/.rootbox_bootanim_restarted"
         rm -f "${'$'}MODDIR/.pending_reboot"
+        [ -f "${'$'}MODDIR/disable" ] && exit 0
+        [ -f "${'$'}MODDIR/remove" ] && exit 0
+
+        (
+          PRIMARY_SRC=""
+          for f in "${'$'}MODDIR/system/product/media/bootanimation-dark.zip" "${'$'}MODDIR/system/product/media/bootanimation.zip" "${'$'}MODDIR/system/oem/media/bootanimation.zip" "${'$'}MODDIR/system/media/bootanimation.zip" "${'$'}MODDIR/system/system_ext/media/bootanimation.zip"; do
+            if [ -f "${'$'}f" ]; then PRIMARY_SRC="${'$'}f"; break; fi
+          done
+          EXPECTED_INO=""
+          [ -n "${'$'}PRIMARY_SRC" ] && EXPECTED_INO="${'$'}(stat -L -c '%d:%i' "${'$'}PRIMARY_SRC" 2>/dev/null || echo '')"
+
+          # Wait briefly (max 3s) for bootanimation to start if boot is still in progress
+          i=0
+          while [ "${'$'}i" -lt 20 ]; do
+            [ "${'$'}(getprop sys.boot_completed 2>/dev/null)" = "1" ] && break
+            [ "${'$'}(getprop service.bootanim.exit 2>/dev/null)" = "1" ] && break
+            [ "${'$'}(getprop init.svc.bootanim 2>/dev/null)" = "running" ] && break
+            sleep 0.15
+            i=${'$'}((i + 1))
+          done
+
+          if [ "${'$'}(getprop sys.boot_completed 2>/dev/null)" != "1" ] && \
+             [ "${'$'}(getprop service.bootanim.exit 2>/dev/null)" != "1" ] && \
+             [ "${'$'}(getprop init.svc.bootanim 2>/dev/null)" = "running" ] && \
+             [ -n "${'$'}EXPECTED_INO" ]; then
+            STALE=0
+            FOUND_FD=0
+            for PID in ${'$'}(pidof bootanimation 2>/dev/null || pgrep -x bootanimation 2>/dev/null || true); do
+              for FD in /proc/"${'$'}PID"/fd/*; do
+                TARGET="${'$'}(readlink "${'$'}FD" 2>/dev/null || true)"
+                case "${'$'}TARGET" in
+                  *bootanimation*.zip*)
+                    FOUND_FD=1
+                    FD_INO="${'$'}(stat -L -c '%d:%i' "${'$'}FD" 2>/dev/null || echo '')"
+                    echo "svc_fd=${'$'}TARGET (${'$'}FD_INO)" >> "${'$'}LOG" 2>/dev/null || true
+                    if [ "${'$'}FD_INO" != "${'$'}EXPECTED_INO" ] || [ -z "${'$'}{TARGET##*(deleted)*}" ]; then
+                      STALE=1
+                    fi
+                    ;;
+                esac
+              done
+              if [ "${'$'}FOUND_FD" = "0" ] && grep -qi 'bootanimation' /proc/"${'$'}PID"/maps 2>/dev/null; then
+                if grep -i 'bootanimation' /proc/"${'$'}PID"/maps 2>/dev/null | grep -q '(deleted)'; then
+                  STALE=1
+                  echo "svc_maps=deleted_bootanim" >> "${'$'}LOG" 2>/dev/null || true
+                fi
+              fi
+            done
+            if [ "${'$'}STALE" = "1" ] && [ ! -f "${'$'}RESTART_FLAG" ]; then
+              touch "${'$'}RESTART_FLAG" 2>/dev/null || true
+              setprop ctl.restart bootanim 2>/dev/null || true
+              echo "restart=service_stale_fd" >> "${'$'}LOG" 2>/dev/null || true
+            elif [ "${'$'}FOUND_FD" = "1" ] && [ "${'$'}STALE" = "0" ]; then
+              echo "svc_fd_match=ok" >> "${'$'}LOG" 2>/dev/null || true
+            fi
+          fi
+
+          # Wait for boot animation to finish (max 45s), then capture concise diagnostics
+          j=0
+          while [ "${'$'}j" -lt 45 ]; do
+            [ "${'$'}(getprop service.bootanim.exit 2>/dev/null)" = "1" ] && break
+            [ "${'$'}(getprop sys.boot_completed 2>/dev/null)" = "1" ] && break
+            sleep 1
+            j=${'$'}((j + 1))
+          done
+
+          {
+            echo "stage=service_done"
+            echo "expected_ino=${'$'}EXPECTED_INO"
+            for p in /product/media/bootanimation-dark.zip /product/media/bootanimation.zip /oem/media/bootanimation.zip /system/media/bootanimation.zip /system_ext/media/bootanimation.zip; do
+              if [ -e "${'$'}p" ]; then
+                echo "target=${'$'}(ls -lZ "${'$'}p" 2>/dev/null) ino=${'$'}(stat -L -c '%d:%i' "${'$'}p" 2>/dev/null)"
+              fi
+            done
+            echo "--- BootAnimation logcat ---"
+            logcat -d -s BootAnimation:* 2>/dev/null | tail -n 15 || true
+            echo "--- SELinux avc ---"
+            dmesg 2>/dev/null | grep -iE 'avc:.*bootanim|bootanimation' | tail -n 10 || true
+          } >> "${'$'}LOG" 2>/dev/null || true
+          chmod 0644 "${'$'}LOG" 2>/dev/null || true
+        ) >/dev/null 2>&1 &
     """.trimIndent() + "\n"
 
     fun buildUninstallSh(): String = """
         #!/system/bin/sh
-        rm -f $ACTIVE_STATE_PATH
+        rm -f $ACTIVE_STATE_PATH $BOOT_LOG_PATH
     """.trimIndent() + "\n"
 
     fun buildUpdateBinary(): String = """
@@ -289,6 +514,7 @@ object BootAnimModuleManager {
             addText("META-INF/com/google/android/updater-script", "#MAGISK\n")
             addText("module.prop", buildModuleProp(item.displayName, targets))
             addText("customize.sh", buildCustomizeSh())
+            addText("post-fs-data.sh", buildPostFsDataSh())
             addText("service.sh", buildServiceSh())
             addText("uninstall.sh", buildUninstallSh())
             // Store the bootanimation ZIP at the primary targets; customize.sh hard-links any extra device-specific paths on flash.
@@ -322,6 +548,7 @@ object BootAnimModuleManager {
         return@withContext try {
             val propFile = File(stageDir, "module.prop").apply { writeText(buildModuleProp(item.displayName, targets)) }
             val customizeFile = File(stageDir, "customize.sh").apply { writeText(buildCustomizeSh()) }
+            val postFsDataFile = File(stageDir, "post-fs-data.sh").apply { writeText(buildPostFsDataSh()) }
             val serviceFile = File(stageDir, "service.sh").apply { writeText(buildServiceSh()) }
             val uninstallFile = File(stageDir, "uninstall.sh").apply { writeText(buildUninstallSh()) }
             val activeFile = File(stageDir, "active_state.json").apply {
@@ -370,10 +597,11 @@ object BootAnimModuleManager {
                 mkdir -p ${ShellEscape.quote(MODULE_TMP_DIR)}
                 cp -f ${ShellEscape.quote(propFile.absolutePath)} ${ShellEscape.quote("$MODULE_TMP_DIR/module.prop")}
                 cp -f ${ShellEscape.quote(customizeFile.absolutePath)} ${ShellEscape.quote("$MODULE_TMP_DIR/customize.sh")}
+                cp -f ${ShellEscape.quote(postFsDataFile.absolutePath)} ${ShellEscape.quote("$MODULE_TMP_DIR/post-fs-data.sh")}
                 cp -f ${ShellEscape.quote(serviceFile.absolutePath)} ${ShellEscape.quote("$MODULE_TMP_DIR/service.sh")}
                 cp -f ${ShellEscape.quote(uninstallFile.absolutePath)} ${ShellEscape.quote("$MODULE_TMP_DIR/uninstall.sh")}
                 chmod 0644 ${ShellEscape.quote("$MODULE_TMP_DIR/module.prop")}
-                chmod 0755 ${ShellEscape.quote("$MODULE_TMP_DIR/customize.sh")} ${ShellEscape.quote("$MODULE_TMP_DIR/service.sh")} ${ShellEscape.quote("$MODULE_TMP_DIR/uninstall.sh")}
+                chmod 0755 ${ShellEscape.quote("$MODULE_TMP_DIR/customize.sh")} ${ShellEscape.quote("$MODULE_TMP_DIR/post-fs-data.sh")} ${ShellEscape.quote("$MODULE_TMP_DIR/service.sh")} ${ShellEscape.quote("$MODULE_TMP_DIR/uninstall.sh")}
                 $copyTargetsScript
                 chown -R 0:0 ${ShellEscape.quote(MODULE_TMP_DIR)}
                 chmod 0755 ${ShellEscape.quote(MODULE_TMP_DIR)}
@@ -424,6 +652,7 @@ object BootAnimModuleManager {
             fi
             rm -rf ${ShellEscape.quote(MODULE_TMP_DIR)}
             rm -f ${ShellEscape.quote(ACTIVE_STATE_PATH)}
+            rm -f ${ShellEscape.quote(BOOT_LOG_PATH)}
             sync && echo OK
         """.trimIndent()
         val res = RootShell.run(cmd)

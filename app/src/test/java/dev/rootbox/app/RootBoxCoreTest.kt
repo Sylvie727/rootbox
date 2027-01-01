@@ -537,6 +537,31 @@ class RootBoxCoreTest {
     }
 
     @Test
+    fun bootAnimScriptsIncludeEarlyBindMountAndSafeRestartGuards() {
+        val postFsData = BootAnimModuleManager.buildPostFsDataSh()
+        assertTrue(postFsData.startsWith("#!/system/bin/sh\n"))
+        assertTrue(postFsData.contains("mount -o bind"))
+        assertTrue(postFsData.contains("readlink -f"))
+        assertTrue(postFsData.contains("stat -L -c '%d:%i'"))
+        assertTrue(postFsData.contains("sys.boot_completed"))
+        assertTrue(postFsData.contains("service.bootanim.exit"))
+        assertTrue(postFsData.contains("/dev/.rootbox_bootanim_restarted"))
+        assertTrue(postFsData.contains("setprop ctl.restart bootanim"))
+        assertTrue(!postFsData.contains("set -e"))
+        assertTrue(!postFsData.contains("sleep "))
+
+        val serviceSh = BootAnimModuleManager.buildServiceSh()
+        assertTrue(serviceSh.startsWith("#!/system/bin/sh\n"))
+        assertTrue(serviceSh.contains(".pending_reboot"))
+        assertTrue(serviceSh.contains("sys.boot_completed"))
+        assertTrue(serviceSh.contains("service.bootanim.exit"))
+        assertTrue(serviceSh.contains("/dev/.rootbox_bootanim_restarted"))
+        assertTrue(serviceSh.contains("setprop ctl.restart bootanim"))
+        assertTrue(serviceSh.contains("logcat -d -s BootAnimation:*"))
+        assertTrue(!serviceSh.contains("set -e"))
+    }
+
+    @Test
     fun gifFrameDecoderDecodesAnimatedLzwWithTransparency() {
         val gifBytes = buildSyntheticTwoFrameGif()
         assertTrue(GifFrameDecoder.isGifHeader(gifBytes))
