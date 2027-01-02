@@ -47,7 +47,7 @@ Organized into five focused tabs in a lightweight, R8-minified APK (~1.6 MB):
 ### Home
 - Live root & environment diagnostics (`uid=0`, SELinux, module daemon, `resetprop`, BusyBox, mount master) and custom/OEM ROM detection (including GrapheneOS `hardened_malloc` status).
 - CPU, interactive thermal sensor rotator (**Temp** card cycles through all valid sensors via tap or `‹ 1/N ›`), RAM, storage, and battery vitals plus quick jump shortcuts to Files, Fonts, Boot Anim, Apps, and Modules.
-- Quick toggles for SELinux, ADB over Wi-Fi (port 5555), animation speed presets, cache trim / `fstrim`, and a confirmed Power Menu (Soft Reboot, Reboot, Recovery, Bootloader, Fastbootd, Power Off).
+- Quick toggles for SELinux, ADB over Wi-Fi (port 5555), animation speed presets, a safe cleanup preview, and a confirmed Power Menu (Soft Reboot, Reboot, Recovery, Bootloader, Fastbootd, Power Off).
 
 ### Monitor
 - Live CPU %, per-core clocks & governor switcher, thermal zones sorted hottest first (filtering out non-temperature pseudo-zones like `battery_cycle` and `usbc_therm_adc`), battery health/voltage/temperature, and RAM/ZRAM/storage usage bars.
@@ -73,11 +73,12 @@ Organized into five focused tabs in a lightweight, R8-minified APK (~1.6 MB):
   - **Force Rotate** (`0°`/`90°`/`180°`/`270°`, `wm fixed-to-user-rotation`, Android 12+ `wm set-ignore-orientation-request`), **Battery Spoof** (`cmd battery` / `dumpsys battery` with **Reset Real**), **Thermal Status Override** (`cmd thermalservice`, Android 10+ with warnings and reset), **Doze** (`deviceidle`), Private DNS, captive portal mode, status bar `icon_blacklist`, hidden OS window/refresh-rate switches, and searchable `settings` (`global`/`system`/`secure`), `device_config`, and `getprop`/`resetprop` tables.
 - **Apps *(App Freezer / Debloater)***: Filter `All`, `User`, `System`, `Frozen`, and `Uninstalled`; sort **Safe → Danger**, **Danger → Safe**, or **A–Z**; protected OS package warnings; reversible Freeze/Unfreeze, Force Stop, Clear Cache, Uninstall for user 0, Restore, and JSON backup/restore.
 - **Modules & Hosts**: Universal module manager (`magisk`, `ksud`, `apd`) to list, enable, disable, queue removal, and flash module ZIPs, plus a systemless `/etc/hosts` overlay manager (`rootbox_hosts`) with rule add/delete, import/export, and default backup restore.
+- **Safety Center**: Device-specific ROM, Android, device, and root-method badges; a persistent local journal of tracked reversible RootBox tweaks with one-tap restore; and a 30-second auto-rollback for risky tracked changes unless you tap **Keep working** (pending timers resume on the next launch). One-shot Doze actions and custom scripts are not journaled. Magisk grants are listed read-only from its `policies` table; when another manager has no verified listing interface, RootBox opens that installed manager instead. Cleanup previews show exact RootBox staging leftovers, start unselected, and require choosing files before removal; general Android/app caches are not swept.
 
 ## Install & Updates
 
 - **Latest Release:** [RootBox Releases](https://github.com/Sylvie727/rootbox/releases/latest)
-- **Direct APK (v2.1.5):** [RootBox-v2.1.5.apk](https://github.com/Sylvie727/rootbox/releases/download/v2.1.5/RootBox-v2.1.5.apk) *(Android 8.0+, API 26 min / 35 target, tested on Android 17)*
+- **Direct APK (v2.1.6):** [RootBox-v2.1.6.apk](https://github.com/Sylvie727/rootbox/releases/download/v2.1.6/RootBox-v2.1.6.apk) *(Android 8.0+, API 26 min / 35 target, tested on Android 17)*
 - **Track updates with Obtainium:** [Add RootBox to Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22dev.rootbox.app%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2FSylvie727%2Frootbox%22%2C%22author%22%3A%22Sylvie727%22%2C%22name%22%3A%22RootBox%22%7D)
 - **Universal Installer (Updates tab):** Paste `https://github.com/Sylvie727/rootbox` (or `https://github.com/Sylvie727/rootbox/releases`) into Universal Installer's **Updates** tab to check for and install future releases.
 

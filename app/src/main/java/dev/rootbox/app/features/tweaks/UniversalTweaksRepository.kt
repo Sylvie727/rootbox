@@ -420,7 +420,7 @@ class UniversalTweaksRepository {
 
     suspend fun setFixedToUserRotation(mode: String): ShellResult = withContext(Dispatchers.IO) {
         val safe = when (mode) {
-            "enabled", "disabled", "default" -> mode
+            "enabled", "disabled", "default", "enabled_if_no_auto_rotation" -> mode
             else -> return@withContext ShellResult(1, "", "Invalid rotation mode.")
         }
         RootShell.run("wm fixed-to-user-rotation $safe && echo 'fixed-to-user-rotation → $safe'")

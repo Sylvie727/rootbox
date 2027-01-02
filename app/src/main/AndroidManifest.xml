@@ -5,6 +5,13 @@
          Uses Storage Access Framework for scripts, hosts files, module ZIPs, logs, and backups.
          Root commands execute via universal su probing (Magisk, KernelSU, APatch, SuperSU, generic su). -->
 
+    <queries>
+        <package android:name="com.topjohnwu.magisk" />
+        <package android:name="me.weishu.kernelsu" />
+        <package android:name="me.bmax.apatch" />
+        <package android:name="eu.chainfire.supersu" />
+    </queries>
+
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"

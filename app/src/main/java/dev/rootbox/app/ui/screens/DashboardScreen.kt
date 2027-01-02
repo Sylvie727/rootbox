@@ -438,12 +438,12 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { viewModel.trimCaches() },
+                        onClick = { viewModel.openCleanupPreview() },
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Trim Cache")
+                        Text("Cleanup Preview")
                     }
                     OutlinedButton(
                         onClick = onOpenPowerMenu,

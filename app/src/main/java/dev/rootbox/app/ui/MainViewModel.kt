@@ -1,6 +1,7 @@
 package dev.rootbox.app.ui
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -54,6 +55,12 @@ import dev.rootbox.app.features.scripts.ScriptRepository
 import dev.rootbox.app.features.scripts.ScriptRunRecord
 import dev.rootbox.app.features.scripts.SystemProperty
 import dev.rootbox.app.features.scripts.SystemTweakState
+import dev.rootbox.app.features.safety.ChangeRecord
+import dev.rootbox.app.features.safety.ChangeStatus
+import dev.rootbox.app.features.safety.CleanupTarget
+import dev.rootbox.app.features.safety.RootAuditSnapshot
+import dev.rootbox.app.features.safety.SafetyRepository
+import dev.rootbox.app.features.safety.SafetyParsers
 import dev.rootbox.app.features.tweaks.DeviceConfigEntry
 import dev.rootbox.app.features.tweaks.SettingEntry
 import dev.rootbox.app.features.tweaks.SettingsNamespace
@@ -64,6 +71,7 @@ import dev.rootbox.app.features.tweaks.UniversalSettingsState
 import dev.rootbox.app.features.tweaks.UniversalTweaksRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -91,7 +99,8 @@ enum class CustomSubTab(val label: String) {
 enum class ToolsSubTab(val label: String) {
     TWEAKS("Tweaks"),
     APPS("Apps"),
-    MODULES("Modules")
+    MODULES("Modules"),
+    SAFETY("Safety")
 }
 
 data class RootBoxUiState(
@@ -164,7 +173,12 @@ data class RootBoxUiState(
     val bootAnimEnv: BootAnimEnvironmentState = BootAnimEnvironmentState(),
     val bootAnimLibrary: List<ImportedBootAnim> = emptyList(),
     val selectedBootAnimId: String? = null,
-    val pendingBootAnimMedia: PendingBootAnimMedia? = null
+    val pendingBootAnimMedia: PendingBootAnimMedia? = null,
+    // Safety & rollback
+    val changeJournal: List<ChangeRecord> = emptyList(),
+    val rootAudit: RootAuditSnapshot? = null,
+    val cleanupTargets: List<CleanupTarget> = emptyList(),
+    val isLoadingSafety: Boolean = false
 )
 
 data class PendingBootAnimMedia(
@@ -185,6 +199,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val fileRepo = FileExplorerRepository()
     private val fontStore = FontLibraryStore(application)
     private val bootAnimStore = BootAnimStore(application)
+    private val safetyRepo = SafetyRepository()
+    private val rollbackJobs = mutableMapOf<String, Job>()
     private var bootAnimConvertJob: Job? = null
     private val cancelBootAnimConvert = AtomicBoolean(false)
     private val isRefreshingSnapshot = AtomicBoolean(false)
@@ -209,7 +225,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 fontLibrary = savedFonts,
                 fontConfig = FontApplyConfig(quickFontId = savedFonts.firstOrNull()?.id),
                 bootAnimLibrary = savedAnims,
-                selectedBootAnimId = savedAnims.firstOrNull()?.id
+                selectedBootAnimId = savedAnims.firstOrNull()?.id,
+                changeJournal = store.loadChangeJournal()
             )
         }
     )
@@ -289,6 +306,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (_state.value.modules.isEmpty()) refreshModules()
                 if (_state.value.hostsStatus.totalLines == 0) refreshHosts()
             }
+            ToolsSubTab.SAFETY -> {
+                refreshRootAudit()
+                previewCleanup()
+                resumePendingRollbacks()
+            }
         }
     }
 
@@ -298,6 +320,127 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun postMessage(msg: String) {
         _state.update { it.copy(snackbarMessage = msg) }
+    }
+
+    fun refreshRootAudit() {
+        val environment = _state.value.environment
+        viewModelScope.launch {
+            _state.update { it.copy(isLoadingSafety = true) }
+            val audit = safetyRepo.auditRootAccess(environment)
+            _state.update { it.copy(rootAudit = audit, isLoadingSafety = false) }
+        }
+    }
+
+    fun openRootManager() {
+        val packages = SafetyRepository.managerPackages(_state.value.environment.manager)
+        val pm = getApplication<Application>().packageManager
+        val intent = packages.firstNotNullOfOrNull { packageName ->
+            runCatching { pm.getLaunchIntentForPackage(packageName) }.getOrNull()
+        }
+        if (intent == null) {
+            postMessage("${_state.value.environment.manager.displayName} manager app was not found.")
+        } else {
+            runCatching {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                getApplication<Application>().startActivity(intent)
+            }.onFailure { postMessage("Could not open the root manager.") }
+        }
+    }
+
+    fun previewCleanup() {
+        if (!_state.value.environment.hasRoot) return
+        viewModelScope.launch {
+            _state.update { it.copy(isLoadingSafety = true) }
+            val targets = safetyRepo.previewCleanup()
+            _state.update { it.copy(cleanupTargets = targets, isLoadingSafety = false) }
+        }
+    }
+
+    fun cleanSelected(targets: List<CleanupTarget>) {
+        if (targets.isEmpty()) return
+        viewModelScope.launch {
+            _state.update { it.copy(isLoadingSafety = true) }
+            val success = safetyRepo.cleanSelected(targets)
+            val refreshed = if (success) safetyRepo.previewCleanup() else _state.value.cleanupTargets
+            _state.update { it.copy(cleanupTargets = refreshed, isLoadingSafety = false) }
+            postMessage(if (success) "Selected RootBox leftovers removed." else "Cleanup failed; nothing was confirmed removed.")
+        }
+    }
+
+    fun confirmChange(id: String) {
+        rollbackJobs.remove(id)?.cancel()
+        updateChange(id) { it.copy(status = ChangeStatus.CONFIRMED, rollbackAtMs = 0L) }
+        postMessage("Change confirmed; automatic rollback cancelled.")
+    }
+
+    fun restoreChange(id: String) {
+        rollbackJobs.remove(id)?.cancel()
+        viewModelScope.launch { performRestore(id, automatic = false) }
+    }
+
+    private fun updateChange(id: String, transform: (ChangeRecord) -> ChangeRecord) {
+        val updated = _state.value.changeJournal.map { if (it.id == id) transform(it) else it }
+        store.saveChangeJournal(updated)
+        _state.update { it.copy(changeJournal = updated) }
+    }
+
+    private fun addChange(title: String, oldValue: String, newValue: String, restoreCommand: String, risky: Boolean) {
+        val now = System.currentTimeMillis()
+        val record = ChangeRecord(
+            id = UUID.randomUUID().toString(),
+            title = title,
+            oldValue = oldValue.ifBlank { "(empty)" },
+            newValue = newValue.ifBlank { "(empty)" },
+            timestampMs = now,
+            restoreCommand = restoreCommand,
+            risky = risky,
+            rollbackAtMs = SafetyParsers.rollbackDeadline(now, risky),
+            status = if (risky) ChangeStatus.PENDING_CONFIRMATION else ChangeStatus.APPLIED
+        )
+        val records = (listOf(record) + _state.value.changeJournal).take(100)
+        store.saveChangeJournal(records)
+        _state.update { it.copy(changeJournal = records) }
+        if (risky) scheduleRollback(record)
+    }
+
+    private fun resumePendingRollbacks() {
+        if (!_state.value.environment.hasRoot) return
+        _state.value.changeJournal.filter { it.status == ChangeStatus.PENDING_CONFIRMATION }
+            .forEach(::scheduleRollback)
+    }
+
+    private fun scheduleRollback(record: ChangeRecord) {
+        if (rollbackJobs[record.id]?.isActive == true) return
+        rollbackJobs[record.id] = viewModelScope.launch {
+            val waitMs = (record.rollbackAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
+            if (waitMs > 0L) delay(waitMs)
+            performRestore(record.id, automatic = true)
+            rollbackJobs.remove(record.id)
+        }
+    }
+
+    private suspend fun performRestore(id: String, automatic: Boolean) {
+        val record = _state.value.changeJournal.firstOrNull { it.id == id } ?: return
+        if (record.status !in setOf(ChangeStatus.PENDING_CONFIRMATION, ChangeStatus.APPLIED, ChangeStatus.CONFIRMED)) return
+        val result = RootShell.run(record.restoreCommand, timeoutSeconds = 15)
+        val status = when {
+            !result.isSuccess -> ChangeStatus.RESTORE_FAILED
+            automatic -> ChangeStatus.AUTO_REVERTED
+            else -> ChangeStatus.RESTORED
+        }
+        updateChange(id) { it.copy(status = status, rollbackAtMs = 0L) }
+        postMessage(
+            when (status) {
+                ChangeStatus.AUTO_REVERTED -> "${record.title} was automatically restored."
+                ChangeStatus.RESTORED -> "Restored ${record.title}."
+                else -> result.stderr.ifBlank { "Could not restore ${record.title}." }
+            }
+        )
+        refreshTweaks()
+    }
+
+    fun openCleanupPreview() {
+        jumpToTools(ToolsSubTab.SAFETY)
     }
 
     fun refreshEnvironment() {
@@ -312,6 +455,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             if (env.hasRoot) {
+                resumePendingRollbacks()
                 // Run initial hydration sequentially on the persistent su session to prevent
                 // lock contention and startup jank.
                 if (isRefreshingSnapshot.compareAndSet(false, true)) {
@@ -556,18 +700,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateDeviceConfigEntry(namespace: String, key: String, value: String) {
-        viewModelScope.launch {
-            val res = tweaksRepo.putDeviceConfig(namespace, key, value)
-            postMessage(if (res.isSuccess) "Updated $namespace/$key" else res.stderr.ifBlank { "device_config write failed" })
-            if (res.isSuccess) loadDeviceConfig()
+        runTweak("Updated $namespace/$key", capture = { captureDeviceConfig(namespace, key) }, afterSuccess = { loadDeviceConfig() }) {
+            tweaksRepo.putDeviceConfig(namespace, key, value)
         }
     }
 
     fun deleteDeviceConfigEntry(namespace: String, key: String) {
-        viewModelScope.launch {
-            val res = tweaksRepo.deleteDeviceConfig(namespace, key)
-            postMessage(if (res.isSuccess) "Deleted $namespace/$key" else res.stderr.ifBlank { "device_config delete failed" })
-            if (res.isSuccess) loadDeviceConfig()
+        runTweak("Deleted $namespace/$key", capture = { captureDeviceConfig(namespace, key) }, afterSuccess = { loadDeviceConfig() }) {
+            tweaksRepo.deleteDeviceConfig(namespace, key)
         }
     }
 
@@ -576,93 +716,295 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setForceRotation(rotationIndex: Int?) = runTweak(
-        if (rotationIndex == null) "Rotation → Auto" else "Rotation locked → ${rotationIndex * 90}°"
+        if (rotationIndex == null) "Rotation → Auto" else "Rotation locked → ${rotationIndex * 90}°",
+        capture = { captureRotation() }
     ) {
         tweaksRepo.setForceRotation(rotationIndex)
     }
 
-    fun setFixedToUserRotation(mode: String) = runTweak("Fixed-to-user-rotation → $mode") {
+    fun setFixedToUserRotation(mode: String) = runTweak(
+        "Fixed-to-user-rotation → $mode",
+        capture = { captureFixedToUserRotation() },
+        risky = true
+    ) {
         tweaksRepo.setFixedToUserRotation(mode)
     }
 
     fun setIgnoreOrientationRequest(ignore: Boolean) = runTweak(
-        if (ignore) "Ignoring app orientation locks" else "Respecting app orientation locks"
+        if (ignore) "Ignoring app orientation locks" else "Respecting app orientation locks",
+        capture = { captureIgnoreOrientationRequest() },
+        risky = true
     ) {
         tweaksRepo.setIgnoreOrientationRequest(ignore)
     }
 
-    fun setAnimationScales(scale: String) = runTweak("Animation scales → $scale") {
+    fun setAnimationScales(scale: String) = runTweak("Animation scales → $scale", capture = { captureAnimationScales() }) {
         scriptRepo.setAnimationScales(scale)
     }
 
-    fun setDisplayDensity(dpi: Int?) = runTweak(if (dpi == null) "Reset display DPI" else "Set DPI → $dpi") {
+    fun setDisplayDensity(dpi: Int?) = runTweak(
+        if (dpi == null) "Reset display DPI" else "Set DPI → $dpi",
+        capture = { captureDisplayDensity() },
+        risky = true
+    ) {
         scriptRepo.setDisplayDensity(dpi)
     }
 
-    fun setDisplaySize(size: String?) = runTweak(if (size.isNullOrBlank()) "Reset display size" else "Set size → $size") {
+    fun setDisplaySize(size: String?) = runTweak(
+        if (size.isNullOrBlank()) "Reset display size" else "Set size → $size",
+        capture = { captureDisplaySize() },
+        risky = true
+    ) {
         scriptRepo.setDisplaySize(size)
     }
 
-    fun setAdbOverTcp(enabled: Boolean) = runTweak(if (enabled) "ADB TCP enabled" else "ADB TCP disabled") {
+    fun setAdbOverTcp(enabled: Boolean) = runTweak(
+        if (enabled) "ADB TCP enabled" else "ADB TCP disabled",
+        capture = { captureAdbTcpPort() },
+        risky = true
+    ) {
         scriptRepo.setAdbOverTcp(enabled)
     }
 
     fun setSelinuxPermissive(permissive: Boolean) = runTweak(
-        if (permissive) "SELinux → Permissive" else "SELinux → Enforcing"
+        if (permissive) "SELinux → Permissive" else "SELinux → Enforcing",
+        capture = { captureSelinuxMode() },
+        risky = permissive
     ) {
         scriptRepo.setSelinuxPermissive(permissive)
     }
 
-    fun trimCaches() = runTweak("Cache trim finished") {
-        scriptRepo.trimSystemCaches()
-    }
+    fun trimCaches() = openCleanupPreview()
 
-    fun setBatterySaver(enabled: Boolean) = runTweak(if (enabled) "Battery Saver ON" else "Battery Saver OFF") {
+    fun setBatterySaver(enabled: Boolean) = runTweak(
+        if (enabled) "Battery Saver ON" else "Battery Saver OFF",
+        capture = { captureSettings(SettingsNamespace.GLOBAL, "low_power") }
+    ) {
         tweaksRepo.setBatterySaver(enabled)
     }
 
-    fun setAirplaneMode(enabled: Boolean) = runTweak(if (enabled) "Airplane Mode ON" else "Airplane Mode OFF") {
+    fun setAirplaneMode(enabled: Boolean) = runTweak(
+        if (enabled) "Airplane Mode ON" else "Airplane Mode OFF",
+        capture = { captureAirplaneMode() },
+        risky = true
+    ) {
         tweaksRepo.setAirplaneMode(enabled)
     }
 
-    fun setWifi(enabled: Boolean) = runTweak(if (enabled) "Wi-Fi ON" else "Wi-Fi OFF") {
+    fun setWifi(enabled: Boolean) = runTweak(
+        if (enabled) "Wi-Fi ON" else "Wi-Fi OFF",
+        capture = { captureNetworkToggle("wifi") },
+        risky = true
+    ) {
         tweaksRepo.setWifi(enabled)
     }
 
-    fun setMobileData(enabled: Boolean) = runTweak(if (enabled) "Mobile Data ON" else "Mobile Data OFF") {
+    fun setMobileData(enabled: Boolean) = runTweak(
+        if (enabled) "Mobile Data ON" else "Mobile Data OFF",
+        capture = { captureNetworkToggle("data") },
+        risky = true
+    ) {
         tweaksRepo.setMobileData(enabled)
     }
 
     fun setSettingSwitch(namespace: SettingsNamespace, key: String, value: String, label: String) =
-        runTweak(label) { tweaksRepo.putSetting(namespace, key, value) }
+        runTweak(label, capture = { captureSettings(namespace, key) }) { tweaksRepo.putSetting(namespace, key, value) }
 
     fun applyBatterySpoof(
         level: Int? = null,
         tempCelsius: Float? = null,
         status: SpoofBatteryStatus? = null,
         powerSource: SpoofPowerSource? = null
-    ) = runTweak("Battery spoof applied") {
+    ) = runTweak(
+        "Battery spoof applied",
+        capture = { captureBatterySpoof() },
+        risky = true,
+        newValue = buildList {
+            level?.let { add("$it%") }
+            tempCelsius?.let { add("${it}°C") }
+            status?.let { add(it.label) }
+            powerSource?.let { add(it.label) }
+        }.ifEmpty { listOf("Spoof applied") }.joinToString(" • ")
+    ) {
         tweaksRepo.applyBatterySpoof(level, tempCelsius, status, powerSource)
     }
 
-    fun resetBatterySpoof() = runTweak("Battery reset to real hardware") {
+    fun resetBatterySpoof() = runTweak(
+        "Battery reset to real hardware",
+        capture = { captureBatterySpoof() },
+        newValue = "Real hardware values"
+    ) {
         tweaksRepo.resetBatterySpoof()
     }
 
-    fun applyThermalOverride(level: ThermalOverrideLevel) = runTweak("Thermal status → ${level.label}") {
+    fun applyThermalOverride(level: ThermalOverrideLevel) = runTweak(
+        "Thermal status → ${level.label}",
+        capture = { captureThermalOverride() },
+        risky = true,
+        newValue = level.label
+    ) {
         tweaksRepo.applyThermalOverride(level)
     }
 
-    fun resetThermalOverride() = runTweak("Thermal override reset") {
+    fun resetThermalOverride() = runTweak(
+        "Thermal override reset",
+        capture = { captureThermalOverride() },
+        newValue = "hardware"
+    ) {
         tweaksRepo.resetThermalOverride()
     }
 
-    private fun runTweak(successLabel: String, block: suspend () -> dev.rootbox.app.core.ShellResult) {
+    private data class JournalCapture(val oldValue: String, val restoreCommand: String)
+
+    private suspend fun captureSettings(namespace: SettingsNamespace, key: String): JournalCapture? {
+        if (!Regex("^[A-Za-z0-9._-]+$").matches(key)) return null
+        val result = RootShell.run("settings get ${namespace.cliName} '${key}' 2>/dev/null", timeoutSeconds = 8)
+        val oldValue = result.stdout.trim().ifBlank { "null" }
+        val restore = SafetyParsers.settingsRestoreCommand(namespace.cliName, key, oldValue) ?: return null
+        return JournalCapture(oldValue, restore)
+    }
+
+    private suspend fun captureDeviceConfig(namespace: String, key: String): JournalCapture? {
+        if (!Regex("^[A-Za-z0-9._-]+$").matches(namespace) || !Regex("^[A-Za-z0-9._-]+$").matches(key)) return null
+        val previous = tweaksRepo.listDeviceConfig(namespace).firstOrNull { it.key == key }?.value
+        val qNs = dev.rootbox.app.core.ShellEscape.quote(namespace)
+        val qKey = dev.rootbox.app.core.ShellEscape.quote(key)
+        val restore = if (previous == null) {
+            "device_config delete $qNs $qKey || cmd device_config delete $qNs $qKey"
+        } else {
+            "device_config put $qNs $qKey ${dev.rootbox.app.core.ShellEscape.quote(previous)} || cmd device_config put $qNs $qKey ${dev.rootbox.app.core.ShellEscape.quote(previous)}"
+        }
+        return JournalCapture(previous ?: "(not set)", restore)
+    }
+
+    private suspend fun captureRotation(): JournalCapture {
+        val values = RootShell.run(
+            "settings get system accelerometer_rotation; settings get system user_rotation",
+            timeoutSeconds = 8
+        ).stdout.lineSequence().map(String::trim).toList()
+        val auto = values.getOrNull(0).orEmpty().ifBlank { "1" }
+        val rotation = values.getOrNull(1).orEmpty().ifBlank { "0" }
+        val restore = "settings put system accelerometer_rotation ${if (auto == "1") 1 else 0}; " +
+            "settings put system user_rotation ${rotation.toIntOrNull()?.coerceIn(0, 3) ?: 0}; " +
+            if (auto == "1") "wm user-rotation free 2>/dev/null || true" else "wm user-rotation lock ${rotation.toIntOrNull()?.coerceIn(0, 3) ?: 0} 2>/dev/null || true"
+        return JournalCapture("auto-rotate=$auto, rotation=$rotation", restore)
+    }
+
+    private suspend fun captureFixedToUserRotation(): JournalCapture? {
+        val mode = RootShell.run("wm fixed-to-user-rotation", timeoutSeconds = 8).stdout.trim()
+        if (mode !in setOf("enabled", "disabled", "default", "enabled_if_no_auto_rotation")) return null
+        return JournalCapture(mode, "wm fixed-to-user-rotation $mode")
+    }
+
+    private suspend fun captureIgnoreOrientationRequest(): JournalCapture? {
+        val output = RootShell.run("dumpsys window displays", timeoutSeconds = 8).stdout
+        val previous = Regex("(?i)mIgnoreOrientationRequest\\s*=\\s*(true|false)")
+            .find(output)?.groupValues?.get(1)?.toBooleanStrictOrNull()
+            ?: return null
+        return JournalCapture(previous.toString(), "wm set-ignore-orientation-request $previous")
+    }
+
+    private suspend fun captureAnimationScales(): JournalCapture {
+        val keys = listOf("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
+        val values = keys.map { key ->
+            RootShell.run("settings get global $key", timeoutSeconds = 8).stdout.trim().ifBlank { "1.0" }
+        }
+        val restore = keys.zip(values).joinToString(" && ") { (key, value) ->
+            "settings put global $key ${dev.rootbox.app.core.ShellEscape.quote(value)}"
+        }
+        return JournalCapture(values.joinToString(" / "), restore)
+    }
+
+    private suspend fun captureDisplayDensity(): JournalCapture {
+        val raw = RootShell.run("wm density", timeoutSeconds = 8).stdout
+        val override = Regex("Override density:\\s*(\\d+)").find(raw)?.groupValues?.get(1)
+        return JournalCapture(override ?: "physical default", if (override == null) "wm density reset" else "wm density $override")
+    }
+
+    private suspend fun captureDisplaySize(): JournalCapture {
+        val raw = RootShell.run("wm size", timeoutSeconds = 8).stdout
+        val override = Regex("Override size:\\s*([0-9]+x[0-9]+)").find(raw)?.groupValues?.get(1)
+        return JournalCapture(override ?: "physical default", if (override == null) "wm size reset" else "wm size $override")
+    }
+
+    private suspend fun captureAdbTcpPort(): JournalCapture {
+        val port = RootShell.run("getprop service.adb.tcp.port", timeoutSeconds = 8).stdout.trim().ifBlank { "-1" }
+        return JournalCapture(port, "setprop service.adb.tcp.port ${port.toIntOrNull()?.coerceIn(-1, 65535) ?: -1}; stop adbd; start adbd")
+    }
+
+    private suspend fun captureSelinuxMode(): JournalCapture {
+        val mode = RootShell.run("getenforce", timeoutSeconds = 8).stdout.trim().ifBlank { "Enforcing" }
+        return JournalCapture(mode, if (mode.equals("Permissive", true)) "setenforce 0" else "setenforce 1")
+    }
+
+    private suspend fun captureAirplaneMode(): JournalCapture {
+        val old = RootShell.run("settings get global airplane_mode_on", timeoutSeconds = 8).stdout.trim().ifBlank { "0" }
+        val value = if (old == "1") 1 else 0
+        val restore = "settings put global airplane_mode_on $value && am broadcast -a android.intent.action.AIRPLANE_MODE --ez state ${if (value == 1) "true" else "false"} 2>/dev/null || true"
+        return JournalCapture(old, restore)
+    }
+
+    private suspend fun captureNetworkToggle(which: String): JournalCapture {
+        val enabled = when (which) {
+            "wifi" -> RootShell.run("settings get global wifi_on", timeoutSeconds = 8).stdout.trim() == "1"
+            else -> RootShell.run("settings get global mobile_data", timeoutSeconds = 8).stdout.trim() == "1"
+        }
+        val restore = if (which == "wifi") "svc wifi ${if (enabled) "enable" else "disable"}" else "svc data ${if (enabled) "enable" else "disable"}"
+        return JournalCapture(if (enabled) "On" else "Off", restore)
+    }
+
+    private suspend fun captureBatterySpoof(): JournalCapture {
+        val battery = _state.value.universalSettings.batterySpoof
+        if (!battery.isSpoofActive) return JournalCapture("Real hardware values", "cmd battery reset 2>/dev/null || dumpsys battery reset")
+        val commands = mutableListOf<String>()
+        if (battery.currentLevel in 0..100) commands += "cmd battery set level ${battery.currentLevel} 2>/dev/null || dumpsys battery set level ${battery.currentLevel}"
+        if (battery.supportsTempSet && battery.currentTempC.isFinite()) {
+            val temp = (battery.currentTempC * 10f).toInt().coerceIn(-1000, 1000)
+            commands += "cmd battery set temp $temp 2>/dev/null || dumpsys battery set temp $temp"
+        }
+        val status = dev.rootbox.app.features.tweaks.SpoofBatteryStatus.entries.firstOrNull { it.label.equals(battery.currentStatus, true) }
+        status?.let { commands += "cmd battery set status ${it.code} 2>/dev/null || dumpsys battery set status ${it.code}" }
+        val power = dev.rootbox.app.features.tweaks.SpoofPowerSource.entries.firstOrNull { it.label.equals(battery.currentPowerSource, true) }
+        power?.let {
+            commands += when (it) {
+                dev.rootbox.app.features.tweaks.SpoofPowerSource.UNPLUG -> "cmd battery unplug 2>/dev/null || dumpsys battery unplug"
+                dev.rootbox.app.features.tweaks.SpoofPowerSource.AC -> "cmd battery set ac 1 2>/dev/null || dumpsys battery set ac 1"
+                dev.rootbox.app.features.tweaks.SpoofPowerSource.USB -> "cmd battery set usb 1 2>/dev/null || dumpsys battery set usb 1"
+                dev.rootbox.app.features.tweaks.SpoofPowerSource.WIRELESS -> "cmd battery set wireless 1 2>/dev/null || dumpsys battery set wireless 1"
+            }
+        }
+        val restore = commands.joinToString(" && ").ifBlank { "cmd battery reset 2>/dev/null || dumpsys battery reset" }
+        return JournalCapture("${battery.currentLevel}% • ${battery.currentTempC}°C • ${battery.currentStatus} • ${battery.currentPowerSource}", restore)
+    }
+
+    private fun captureThermalOverride(): JournalCapture {
+        val code = _state.value.universalSettings.thermalSpoof.overrideCode
+        return JournalCapture(code?.toString() ?: "hardware", if (code == null) "cmd thermalservice reset" else "cmd thermalservice override-status $code")
+    }
+
+    private fun runTweak(
+        successLabel: String,
+        capture: suspend () -> JournalCapture? = { null },
+        risky: Boolean = false,
+        newValue: String? = null,
+        afterSuccess: suspend () -> Unit = {},
+        block: suspend () -> dev.rootbox.app.core.ShellResult
+    ) {
         viewModelScope.launch {
+            val before = capture()
+            if (risky && before == null) {
+                postMessage("Couldn't safely capture the previous value; risky change was not applied.")
+                return@launch
+            }
             val res = block()
             if (res.isSuccess) {
+                val after = capture()
+                before?.let {
+                    addChange(successLabel, it.oldValue, newValue ?: after?.oldValue ?: successLabel, it.restoreCommand, risky)
+                }
                 postMessage(successLabel)
                 refreshTweaks()
+                afterSuccess()
             } else {
                 postMessage(res.stderr.ifBlank { "Action failed (exit ${res.exitCode})" })
             }
@@ -685,21 +1027,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateSettingEntry(ns: SettingsNamespace, key: String, value: String) {
-        viewModelScope.launch {
-            val res = tweaksRepo.putSetting(ns, key, value)
-            postMessage(if (res.isSuccess) "Updated ${ns.cliName}/$key" else res.stderr.ifBlank { "Failed to write setting." })
-            if (res.isSuccess) {
-                loadSettingsList(ns)
-                refreshTweaks()
-            }
+        runTweak("Updated ${ns.cliName}/$key", capture = { captureSettings(ns, key) }, afterSuccess = { loadSettingsList(ns) }) {
+            tweaksRepo.putSetting(ns, key, value)
         }
     }
 
     fun deleteSettingEntry(ns: SettingsNamespace, key: String) {
-        viewModelScope.launch {
-            val res = tweaksRepo.deleteSetting(ns, key)
-            postMessage(if (res.isSuccess) "Deleted ${ns.cliName}/$key" else res.stderr.ifBlank { "Failed to delete setting." })
-            if (res.isSuccess) loadSettingsList(ns)
+        runTweak("Deleted ${ns.cliName}/$key", capture = { captureSettings(ns, key) }, afterSuccess = { loadSettingsList(ns) }) {
+            tweaksRepo.deleteSetting(ns, key)
         }
     }
 
@@ -712,11 +1047,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setResetprop(key: String, value: String) {
-        viewModelScope.launch {
+        runTweak("Updated $key via resetprop", capture = {
+            if (!Regex("^[A-Za-z0-9._-]+$").matches(key)) null else {
+                val old = RootShell.run("getprop ${dev.rootbox.app.core.ShellEscape.quote(key)}", timeoutSeconds = 8).stdout.trim()
+                val bin = _state.value.environment.capabilities.resetpropPath.ifBlank { "resetprop" }
+                val qBin = dev.rootbox.app.core.ShellEscape.quote(bin)
+                val qKey = dev.rootbox.app.core.ShellEscape.quote(key)
+                val restore = if (old.isBlank()) "$qBin --delete $qKey" else "$qBin $qKey ${dev.rootbox.app.core.ShellEscape.quote(old)}"
+                JournalCapture(old.ifBlank { "(unset)" }, restore)
+            }
+        }, afterSuccess = { loadSystemProperties() }) {
             val path = _state.value.environment.capabilities.resetpropPath
-            val res = scriptRepo.setResetprop(path, key, value)
-            postMessage(if (res.isSuccess) "Updated $key via resetprop" else res.stderr.ifBlank { "resetprop failed" })
-            if (res.isSuccess) loadSystemProperties()
+            scriptRepo.setResetprop(path, key, value)
         }
     }
 
@@ -1631,7 +1973,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setDarkMode(mode: String) {
         if (mode !in setOf("yes", "no", "auto")) return
-        runTweak("Dark mode → $mode") {
+        runTweak("Dark mode → $mode", capture = { captureSettings(SettingsNamespace.SECURE, "ui_night_mode") }) {
             RootShell.run("cmd uimode night $mode", timeoutSeconds = 8)
         }
     }
