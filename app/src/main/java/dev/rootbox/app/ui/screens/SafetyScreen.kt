@@ -69,13 +69,10 @@ fun SafetyScreen(state: RootBoxUiState, viewModel: MainViewModel) {
         Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
             Text("Safety Center", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             DeviceCompatibilityCard(state.environment)
-            EmptyStateCard(
-                title = "Root Required",
-                body = "Grant RootBox root access to audit grants, preview cleanup targets, and restore changes.",
-                icon = Icons.Rounded.Security,
-                actionLabel = "Retry Probe",
-                onAction = { viewModel.refreshEnvironment() }
-            )
+            SafetyCard(title = "Root Required", subtitle = "Grant RootBox root access") {
+                Text("Root access enables grant auditing, cleanup previews, and one-tap restores.", style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = { viewModel.refreshEnvironment() }) { Text("Retry Probe") }
+            }
         }
         return
     }

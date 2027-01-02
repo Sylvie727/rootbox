@@ -123,6 +123,7 @@ object SafetyParsers {
         }
         .distinctBy { it.path }
         .sortedBy { it.path }
+        .toList()
 
     fun isSafeCleanupPath(path: String): Boolean = path in safeCleanupPaths
 
